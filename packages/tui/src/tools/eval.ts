@@ -157,8 +157,8 @@ interface EvalRenderCellArg {
 }
 
 interface EvalRenderArgs extends EvalRenderCellArg {
-	/** Stored Python cell action; `run`/`edit`/`replay`/`list` send no source. */
-	action?: "execute" | "run" | "edit" | "replay" | "list";
+	/** Stored Python cell action; `run`/`edit`/`replay`/`drop`/`list` send no source. */
+	action?: "execute" | "run" | "edit" | "replay" | "drop" | "list";
 	cell?: number;
 	edits?: Array<{ old?: string; new?: string }>;
 	from?: number;
@@ -202,8 +202,14 @@ function getRenderCells(args: EvalRenderArgs | undefined): EvalRenderCell[] {
 	return out;
 }
 
+/** A stored cell index the call sets; strict providers send `0` for an unset one. */
+function setCellIndex(value: number | undefined): number | undefined {
+	return value !== undefined && Number.isInteger(value) && value >= 1 ? value : undefined;
+}
+
 /** Label for a source-free stored Python cell action; `undefined` for a new cell. */
 function formatStoredCellAction(args: EvalRenderArgs | undefined): string | undefined {
+	const range = `${setCellIndex(args?.from) ?? 1}-${setCellIndex(args?.through) ?? "latest"}`;
 	switch (args?.action) {
 		case "run":
 			return `Rerun Python cell ${args.cell ?? "?"}`;
@@ -213,9 +219,16 @@ function formatStoredCellAction(args: EvalRenderArgs | undefined): string | unde
 			return `Edit and rerun Python cell ${args.cell ?? "?"}${replacements}`;
 		}
 		case "replay":
-			return `Replay Python cells ${args.from ?? 1}-${args.through ?? "latest"}${args.reset ? " after reset" : ""}`;
-		case "list":
-			return "List stored Python cells";
+			return `Replay Python cells ${range}${args.reset ? " after reset" : ""}`;
+		case "drop":
+			return `Drop Python cell ${args.cell ?? "?"}`;
+		case "list": {
+			const cell = setCellIndex(args.cell);
+			if (cell !== undefined) return `List stored Python cell ${cell}`;
+			return setCellIndex(args.from) === undefined && setCellIndex(args.through) === undefined
+				? "List stored Python cells"
+				: `List stored Python cells ${range}`;
+		}
 		default:
 			return undefined;
 	}

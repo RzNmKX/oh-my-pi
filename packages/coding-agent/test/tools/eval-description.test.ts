@@ -295,7 +295,7 @@ describe("eval tool dynamic schema", () => {
 		expect(wire().type).toBe("object");
 		expect(wire().anyOf).toBeUndefined();
 		expect(wire().required).toEqual(["language"]);
-		expect(wire().properties?.action?.enum).toEqual(["execute", "run", "edit", "replay", "list"]);
+		expect(wire().properties?.action?.enum).toEqual(["execute", "run", "edit", "replay", "drop", "list"]);
 		expect(tool.description).toContain("Python cells:");
 		expect(tool.examples.some(example => "call" in example && example.call.action === "replay")).toBe(true);
 

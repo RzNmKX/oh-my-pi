@@ -310,7 +310,7 @@ function parseSnapshot(
 				// titles need no guard: last-wins matches JSON.parse semantics.
 				if (typeof parsed !== "string") return { reason: "eval title must be a string" };
 			} else if (key.value === "action") {
-				// `run`/`edit`/`replay`/`list` execute stored source, never the streamed
+				// `run`/`edit`/`replay`/`drop`/`list` act on stored source, never the streamed
 				// `code`; strict providers send `null` for an omitted action.
 				if (parsed !== null && parsed !== "execute") {
 					return { reason: "stored-cell eval actions run stored source" };

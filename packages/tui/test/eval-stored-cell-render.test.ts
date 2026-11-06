@@ -33,7 +33,13 @@ describe("eval renderer: stored Python cell actions", () => {
 		],
 		[{ action: "replay", language: "py", from: 1, through: 3, reset: true }, "Replay Python cells 1-3 after reset"],
 		[{ action: "replay", language: "py" }, "Replay Python cells 1-latest"],
+		// Strict providers send `0` for unset indexes.
+		[{ action: "replay", language: "py", from: 0, through: 0 }, "Replay Python cells 1-latest"],
+		[{ action: "drop", language: "py", cell: 3 }, "Drop Python cell 3"],
 		[{ action: "list", language: "py" }, "List stored Python cells"],
+		[{ action: "list", language: "py", cell: 0, from: 0, through: 0 }, "List stored Python cells"],
+		[{ action: "list", language: "py", cell: 2 }, "List stored Python cell 2"],
+		[{ action: "list", language: "py", from: 2 }, "List stored Python cells 2-latest"],
 	];
 
 	for (const [args, label] of cases) {

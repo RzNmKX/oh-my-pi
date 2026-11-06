@@ -122,7 +122,7 @@ function enabledEvalLanguages(backends: EvalBackendsAllowance): EvalLanguageToke
 	return EVAL_LANGUAGE_ORDER.filter(lang => allowed[lang]);
 }
 
-const EVAL_ACTION_ORDER = ["execute", "run", "edit", "replay", "list"] as const;
+const EVAL_ACTION_ORDER = ["execute", "run", "edit", "replay", "drop", "list"] as const;
 type EvalAction = (typeof EVAL_ACTION_ORDER)[number];
 
 const evalCellIndex = type("number.integer").describe("Stable 1-based Python cell index.");
@@ -152,7 +152,7 @@ interface EvalSchemaInput {
 	through?: number;
 }
 
-/** Whether `action` runs or lists stored Python cells rather than a new cell. */
+/** Whether `action` acts on stored Python cells rather than running a new cell. */
 function isStoredCellAction(action: EvalAction | undefined): action is Exclude<EvalAction, "execute"> {
 	return action !== undefined && action !== "execute";
 }
@@ -175,6 +175,8 @@ function evalInputConstraint(params: EvalSchemaInput): string | undefined {
 			return params.code === undefined ? '"code" is required for a new eval cell' : undefined;
 		case "run":
 			return storedCellIndex(params.cell) === undefined ? '"cell" is required for action "run"' : undefined;
+		case "drop":
+			return storedCellIndex(params.cell) === undefined ? '"cell" is required for action "drop"' : undefined;
 		case "edit":
 			return storedCellIndex(params.cell) === undefined || !params.edits?.length
 				? '"cell" and "edits" are required for action "edit"'
@@ -205,8 +207,8 @@ function buildCellSchema(langs: readonly EvalLanguageToken[], maxTimeout?: numbe
 		"code?": type("string").describe("New cell: code or standalone % command."),
 		"cell?": evalCellIndex,
 		"edits?": evalCellEditSchema.array().describe("Exact replacements, applied atomically in order."),
-		"from?": evalCellIndex.describe("First stored cell to replay; default 1."),
-		"through?": evalCellIndex.describe("Last stored cell to replay; default the newest."),
+		"from?": evalCellIndex.describe("First stored cell to replay or list; default 1."),
+		"through?": evalCellIndex.describe("Last stored cell to replay or list; default the newest."),
 		...evalCellCommonFields,
 		"timeout?": evalTimeoutSchema(maxTimeout),
 	});
@@ -392,18 +394,53 @@ function selectStoredCells(store: PythonCellStore, params: EvalToolParams): Pyth
 	}
 }
 
-/** `list` output: each cell's exact source, last-run output, and provenance. */
-function formatStoredCells(store: PythonCellStore): string {
-	const cells = store.list();
+/**
+ * `list` output: each cell's exact source, last-run output, and provenance.
+ * `cell` lists one cell and `from`/`through` a range; a full list shows dropped
+ * cells by header only, a filtered one their source too.
+ */
+function formatStoredCells(store: PythonCellStore, params: EvalToolParams): string {
+	const cellId = storedCellIndex(params.cell);
+	const from = cellId ?? storedCellIndex(params.from);
+	const through = cellId ?? storedCellIndex(params.through);
+	const filtered = from !== undefined || through !== undefined;
+	let cells: PythonCellSnapshot[];
+	try {
+		cells = store.list(from, through);
+	} catch (error) {
+		throw new ToolError(error instanceof Error ? error.message : String(error));
+	}
 	if (cells.length === 0) return `No stored Python cells (kernel epoch ${store.epoch}).`;
+	const first = cells[0].id;
+	const last = cells[cells.length - 1].id;
+	const heading = !filtered
+		? `Python cells (kernel epoch ${store.epoch}; ${cells.length} stored):`
+		: `Python ${first === last ? `cell ${first}` : `cells ${first}–${last}`} of ${store.size} (kernel epoch ${store.epoch}):`;
 	return [
-		`Python cells (kernel epoch ${store.epoch}; ${cells.length} stored):`,
+		heading,
 		...cells.map(cell => {
 			const title = cell.title ? ` · ${cell.title}` : "";
-			const output = cell.output?.length ? cell.output : "(no output)";
-			return `\n--- cell ${cell.id} [${cell.state}; revision ${cell.revision}; runs ${cell.runCount}]${title} ---\n${cell.code}\n--- output ---\n${output}`;
+			const header = `\n--- cell ${cell.id} [${cell.state}; revision ${cell.revision}; runs ${cell.runCount}]${title} ---`;
+			if (cell.state === "dropped" && !filtered) return header;
+			const output = cell.output?.length
+				? cell.output
+				: cell.restored
+					? "(output not kept across a resume or branch switch)"
+					: "(no output)";
+			return `${header}\n${cell.code}\n--- output ---\n${output}`;
 		}),
 	].join("\n");
+}
+
+/** `drop` result: the cell keeps its id, and `replay` skips it from now on. */
+function dropStoredCell(store: PythonCellStore, cellId: number | undefined): string {
+	if (cellId === undefined) throw new ToolError('"cell" is required for action "drop"');
+	try {
+		store.drop(cellId);
+	} catch (error) {
+		throw new ToolError(error instanceof Error ? error.message : String(error));
+	}
+	return `Dropped Python cell ${cellId}; replay skips it, and run and edit refuse it.`;
 }
 
 export class EvalTool implements AgentTool<typeof evalSchema> {
@@ -418,6 +455,9 @@ export class EvalTool implements AgentTool<typeof evalSchema> {
 		switch (params.action) {
 			case "list":
 				lines.push("Action: list stored Python cells");
+				break;
+			case "drop":
+				lines.push(`Action: drop stored Python cell ${cell}`);
 				break;
 			case "run":
 				lines.push(`Action: rerun Python cell ${cell}`);
@@ -521,6 +561,10 @@ export class EvalTool implements AgentTool<typeof evalSchema> {
 			caption: "Reset the kernel, then replay stored Python cells 1-3 in order",
 			call: { action: "replay", language: "py", from: 1, through: 3, reset: true },
 		},
+		{
+			caption: "Drop stored Python cell 3 so replays skip it",
+			call: { action: "drop", language: "py", cell: 3 },
+		},
 	];
 	get examples(): readonly ToolExample<typeof evalSchema.infer>[] {
 		const langs = new Set(this.#enabledLanguages());
@@ -546,6 +590,8 @@ export class EvalTool implements AgentTool<typeof evalSchema> {
 		switch (args.action) {
 			case "list":
 				return "listing Python cells";
+			case "drop":
+				return `dropping Python cell ${cell}`;
 			case "run":
 				return `rerunning Python cell ${cell}`;
 			case "edit":
@@ -662,7 +708,15 @@ export class EvalTool implements AgentTool<typeof evalSchema> {
 		}
 		if (params.action === "list") {
 			return {
-				content: [{ type: "text", text: formatStoredCells(getPythonCellStore(session)) }],
+				content: [{ type: "text", text: formatStoredCells(getPythonCellStore(session), params) }],
+				details: undefined,
+			};
+		}
+		if (params.action === "drop") {
+			return {
+				content: [
+					{ type: "text", text: dropStoredCell(getPythonCellStore(session), storedCellIndex(params.cell)) },
+				],
 				details: undefined,
 			};
 		}

@@ -1,11 +1,14 @@
-import { afterEach, describe, expect, it, vi } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { pythonBackend } from "@oh-my-pi/pi-coding-agent/eval";
 import type { ExecutorBackendResult } from "@oh-my-pi/pi-coding-agent/eval/backend";
+import { PYTHON_CELL_ENTRY_TYPE } from "@oh-my-pi/pi-coding-agent/eval/py/cell-store";
 import { disposeAllKernelSessions } from "@oh-my-pi/pi-coding-agent/eval/py/executor";
 import { getEvalState } from "@oh-my-pi/pi-coding-agent/eval/state";
+import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
 import { EvalTool } from "@oh-my-pi/pi-coding-agent/tools/eval";
+import { TempDir } from "@oh-my-pi/pi-utils";
 
 function makeSession(): ToolSession {
 	const evalSessionId = `eval-cells-${crypto.randomUUID()}`;
@@ -45,9 +48,33 @@ function echoBackend(): Array<{ code: string; reset: boolean | undefined }> {
 	return executions;
 }
 
-async function listCells(tool: EvalTool): Promise<string> {
-	const listed = await tool.execute(`list-${crypto.randomUUID()}`, { action: "list", language: "py" });
+async function listCells(
+	tool: EvalTool,
+	filter: { cell?: number; from?: number; through?: number } = {},
+): Promise<string> {
+	const listed = await tool.execute(`list-${crypto.randomUUID()}`, { action: "list", language: "py", ...filter });
 	return listed.content.find(block => block.type === "text")?.text ?? "";
+}
+
+/** A session journaled to a real session file, as the interactive agent runs. */
+function makeJournaledSession(cwd: string, sessionManager: SessionManager): ToolSession {
+	const evalSessionId = `eval-cells-${crypto.randomUUID()}`;
+	return {
+		cwd,
+		hasUI: false,
+		settings: Settings.isolated({ "async.enabled": false }),
+		sessionManager,
+		getSessionFile: () => sessionManager.getSessionFile() ?? null,
+		getSessionId: () => sessionManager.getSessionId(),
+		getSessionSpawns: () => null,
+		getEvalSessionId: () => evalSessionId,
+	};
+}
+
+function cellJournal(sessionManager: SessionManager): unknown[] {
+	return sessionManager
+		.getBranch()
+		.flatMap(entry => (entry.type === "custom" && entry.customType === PYTHON_CELL_ENTRY_TYPE ? [entry.data] : []));
 }
 
 describe("EvalTool Python cells", () => {
@@ -73,7 +100,9 @@ describe("EvalTool Python cells", () => {
 			action: "list",
 			language: "py",
 			code: "this must not execute",
-			cell: 1,
+			cell: 0,
+			from: 0,
+			through: 0,
 			edits: [{ old: "value = 1", new: "value = 99" }],
 		});
 		const text = listed.content.find(block => block.type === "text")?.text ?? "";
@@ -183,6 +212,213 @@ describe("EvalTool Python cells", () => {
 		await expect(tool.execute("new", { language: "py" })).rejects.toThrow('"code" is required for a new eval cell');
 		expect(executions).toEqual([]);
 		expect(await listCells(tool)).toBe("No stored Python cells (kernel epoch 0).");
+	});
+
+	it("drops a cell so replay skips it and run and edit refuse it", async () => {
+		const executions = echoBackend();
+		const tool = new EvalTool(makeSession());
+
+		await tool.execute("cell-1", { language: "py", code: "a = 1" });
+		await tool.execute("cell-2", { language: "py", code: "a = 'dead end'" });
+		await tool.execute("cell-3", { language: "py", code: "b = a + 1" });
+		await expect(tool.execute("drop-0", { action: "drop", language: "py", cell: 0 })).rejects.toThrow(
+			'"cell" is required for action "drop"',
+		);
+		const dropped = await tool.execute("drop-2", { action: "drop", language: "py", cell: 2 });
+		expect(dropped.content.find(block => block.type === "text")?.text).toBe(
+			"Dropped Python cell 2; replay skips it, and run and edit refuse it.",
+		);
+		await tool.execute("replay", { action: "replay", language: "py", reset: true });
+
+		expect(executions.slice(-2)).toEqual([
+			{ code: "a = 1", reset: true },
+			{ code: "b = a + 1", reset: false },
+		]);
+		await expect(tool.execute("run-2", { action: "run", language: "py", cell: 2 })).rejects.toThrow(
+			"Python cell 2 was dropped; send its code as a new cell to use it again",
+		);
+		await expect(
+			tool.execute("edit-2", { action: "edit", language: "py", cell: 2, edits: [{ old: "dead", new: "live" }] }),
+		).rejects.toThrow("Python cell 2 was dropped");
+		await expect(tool.execute("replay-2", { action: "replay", language: "py", from: 2, through: 2 })).rejects.toThrow(
+			"Python cells 2–2 are all dropped",
+		);
+		// A full list keeps the dropped cell's number but not its source.
+		const full = await listCells(tool);
+		expect(full).toContain("--- cell 2 [dropped; revision 1; runs 1] ---\n\n--- cell 3");
+		expect(full).not.toContain("dead end");
+		// Naming the cell shows its source, so it can be resent.
+		expect(await listCells(tool, { cell: 2 })).toContain(
+			"--- cell 2 [dropped; revision 1; runs 1] ---\na = 'dead end'\n--- output ---\na = 'dead end'",
+		);
+		expect(executions).toHaveLength(5);
+	});
+
+	it("lists one cell or a range", async () => {
+		echoBackend();
+		const tool = new EvalTool(makeSession());
+
+		await tool.execute("cell-1", { language: "py", code: "a = 1" });
+		await tool.execute("cell-2", { language: "py", code: "b = 2" });
+		await tool.execute("cell-3", { language: "py", code: "c = 3" });
+
+		const one = await listCells(tool, { cell: 2, from: 0, through: 0 });
+		expect(one.startsWith("Python cell 2 of 3 (kernel epoch 0):\n")).toBe(true);
+		expect(one).toContain("b = 2");
+		expect(one).not.toContain("a = 1");
+		expect(one).not.toContain("c = 3");
+
+		const range = await listCells(tool, { cell: 0, from: 2 });
+		expect(range.startsWith("Python cells 2–3 of 3 (kernel epoch 0):\n")).toBe(true);
+		expect(range).not.toContain("a = 1");
+		expect(range).toContain("c = 3");
+
+		await expect(listCells(tool, { cell: 4 })).rejects.toThrow("Python cell 4 does not exist; list cells first");
+		await expect(listCells(tool, { from: 3, through: 2 })).rejects.toThrow(
+			"from cell 3 cannot exceed through cell 2",
+		);
+	});
+});
+
+describe("EvalTool Python cells in a session journal", () => {
+	let tempDir: TempDir;
+	const managers: SessionManager[] = [];
+
+	beforeEach(() => {
+		tempDir = TempDir.createSync("@eval-cells-");
+	});
+
+	afterEach(async () => {
+		vi.restoreAllMocks();
+		for (const manager of managers.splice(0)) await manager.close();
+		await tempDir.remove();
+	});
+
+	function openManager(): SessionManager {
+		const manager = SessionManager.create(tempDir.path(), tempDir.path());
+		managers.push(manager);
+		return manager;
+	}
+
+	it("keeps each session's cells across /new and switching back", async () => {
+		const executions = echoBackend();
+		const manager = openManager();
+		await manager.ensureOnDisk();
+		const tool = new EvalTool(makeJournaledSession(tempDir.path(), manager));
+
+		await tool.execute("cell-1", { language: "py", code: "a = 1", title: "setup" });
+		await tool.execute("cell-2", { language: "py", code: "b = 2" });
+		await tool.execute("edit-2", { action: "edit", language: "py", cell: 2, edits: [{ old: "2", new: "3" }] });
+		await tool.execute("drop-1", { action: "drop", language: "py", cell: 1 });
+		const firstFile = manager.getSessionFile();
+		if (!firstFile) throw new Error("session file was not created");
+
+		await manager.newSession();
+		expect(await listCells(tool)).toBe("No stored Python cells (kernel epoch 0).");
+		await tool.execute("other-1", { language: "py", code: "other = 1" });
+
+		await manager.setSessionFile(firstFile);
+		const restored = await listCells(tool);
+		expect(restored).toContain("--- cell 1 [dropped; revision 1; runs 1] · setup ---");
+		expect(restored).toContain(
+			"--- cell 2 [previous-kernel; revision 2; runs 2] ---\nb = 3\n--- output ---\n(output not kept across a resume or branch switch)",
+		);
+		expect(restored).not.toContain("other = 1");
+		expect(executions.map(execution => execution.code)).toEqual(["a = 1", "b = 2", "b = 3", "other = 1"]);
+	});
+
+	it("rebuilds cells from the session file after a restart and reruns the stored revision", async () => {
+		const executions = echoBackend();
+		const before = openManager();
+		await before.ensureOnDisk();
+		const firstTool = new EvalTool(makeJournaledSession(tempDir.path(), before));
+		await firstTool.execute("cell-1", { language: "py", code: "limit = 10" });
+		await firstTool.execute("edit-1", {
+			action: "edit",
+			language: "py",
+			cell: 1,
+			edits: [{ old: "10", new: "50" }],
+		});
+		const sessionFile = before.getSessionFile();
+		if (!sessionFile) throw new Error("session file was not created");
+		await before.flush();
+		await before.close();
+		managers.splice(managers.indexOf(before), 1);
+
+		const after = openManager();
+		await after.setSessionFile(sessionFile);
+		const tool = new EvalTool(makeJournaledSession(tempDir.path(), after));
+		expect(await listCells(tool)).toContain("--- cell 1 [previous-kernel; revision 2; runs 2] ---\nlimit = 50");
+
+		await tool.execute("run-1", { action: "run", language: "py", cell: 1 });
+		await tool.execute("cell-2", { language: "py", code: "print(limit)" });
+
+		expect(executions.map(execution => execution.code)).toEqual([
+			"limit = 10",
+			"limit = 50",
+			"limit = 50",
+			"print(limit)",
+		]);
+		const listed = await listCells(tool);
+		expect(listed).toContain("--- cell 1 [complete; revision 2; runs 3] ---\nlimit = 50\n--- output ---\nlimit = 50");
+		expect(listed).toContain("--- cell 2 [complete; revision 1; runs 1] ---\nprint(limit)");
+	});
+
+	it("forgets cells added after the point a session rewinds to", async () => {
+		echoBackend();
+		const manager = openManager();
+		await manager.ensureOnDisk();
+		const tool = new EvalTool(makeJournaledSession(tempDir.path(), manager));
+
+		await tool.execute("cell-1", { language: "py", code: "a = 1" });
+		const rewindTo = manager.getLeafId();
+		if (!rewindTo) throw new Error("no leaf after the first cell");
+		await tool.execute("cell-2", { language: "py", code: "abandoned = True" });
+
+		manager.branch(rewindTo);
+		await tool.execute("cell-2b", { language: "py", code: "b = 2" });
+		const listed = await listCells(tool);
+
+		expect(listed).toContain("--- cell 1 [previous-kernel; revision 1; runs 1] ---\na = 1");
+		expect(listed).toContain("--- cell 2 [complete; revision 1; runs 1] ---\nb = 2");
+		expect(listed).not.toContain("abandoned");
+	});
+
+	it("keeps an advisor's cells apart from the primary's on a shared journal", async () => {
+		echoBackend();
+		const manager = openManager();
+		await manager.ensureOnDisk();
+		const primary = makeJournaledSession(tempDir.path(), manager);
+		const advisor: ToolSession = { ...primary, getSessionId: () => `${manager.getSessionId()}-advisor` };
+		const primaryTool = new EvalTool(primary);
+		const advisorTool = new EvalTool(advisor);
+
+		await primaryTool.execute("primary-1", { language: "py", code: "primary = 1" });
+		await advisorTool.execute("advisor-1", { language: "py", code: "advisor = 1" });
+
+		expect(await listCells(primaryTool)).not.toContain("advisor = 1");
+		expect(await listCells(advisorTool)).toContain("--- cell 1 [complete; revision 1; runs 1] ---\nadvisor = 1");
+		expect(cellJournal(manager)).toEqual([
+			{ op: "append", cell: 1, code: "primary = 1" },
+			{ op: "run", cell: 1, revision: 1, status: "complete" },
+			{ op: "append", cell: 1, code: "advisor = 1", owner: "-advisor" },
+			{ op: "run", cell: 1, revision: 1, status: "complete", owner: "-advisor" },
+		]);
+	});
+
+	it("skips a malformed journal entry without losing live run state", async () => {
+		echoBackend();
+		const manager = openManager();
+		await manager.ensureOnDisk();
+		manager.appendCustomEntry(PYTHON_CELL_ENTRY_TYPE, { op: "edit", cell: 1, code: "orphan edit" });
+		const tool = new EvalTool(makeJournaledSession(tempDir.path(), manager));
+
+		await tool.execute("cell-1", { language: "py", code: "a = 1" });
+		await tool.execute("cell-2", { language: "py", code: "b = 2" });
+
+		const listed = await listCells(tool);
+		expect(listed).toContain("--- cell 1 [complete; revision 1; runs 1] ---\na = 1\n--- output ---\na = 1");
+		expect(listed).not.toContain("orphan edit");
 	});
 });
 
