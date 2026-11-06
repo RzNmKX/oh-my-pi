@@ -85,7 +85,7 @@ next release tag when upgrading:
 | `6a7719889f` | fix(ai): tolerate `null` summary parts in finished Responses reasoning items |
 | `c2b21428c0` | feat(coding-agent): load project-root `CLAUDE.md` beside `AGENTS.md` and `.claude/CLAUDE.md` |
 | `20cf19ebaa` | fix(ai): SigV4-sign Bedrock Mantle requests for a pinned host's region, not `AWS_REGION` |
-| `1aa0e59f5a`, `364edfce83` | feat(coding-agent): Python eval cell store (`run`/`edit`/`replay`/`list` by cell id) |
+| `1aa0e59f5a`, `364edfce83`, `c5653cb8b8` | feat(coding-agent): Python eval cell store (`run`/`edit`/`replay`/`drop`/`list` by cell id), journaled per session as `eval-python-cell` custom entries |
 | `2d743dbbdc`, `a5e680116f` | feat(catalog): Palantir Foundry provider (`palantir-foundry`, `PALANTIR_API_KEY`) |
 
 The Palantir port touches catalog KDL and regenerates `rules.json`,
