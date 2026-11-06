@@ -232,6 +232,10 @@
 - Cursor Shell results no longer end with `Timeout clamped to 3600s (requested 86400s; …)`: Cursor's 24 h `hard_timeout` is capped at the bash tool's 3600 s ceiling before it reaches the tool ([#18433](https://github.com/can1357/oh-my-pi/pull/18433) by [@KadirBerkpolat1](https://github.com/KadirBerkpolat1))
 - A 429 or 402 worded like a context overflow (Bedrock's "429 Too many tokens, please wait…") is treated as a rate limit, so it retries and walks the fallback chain instead of compacting ([#18345](https://github.com/can1357/oh-my-pi/pull/18345) by [@nick-maderight](https://github.com/nick-maderight))
 - `auth-gateway stdio` and `serve` no longer reject credentialless Apple on-device models ([#18370](https://github.com/can1357/oh-my-pi/issues/18370))
+### Added
+
+- Added Palantir Foundry support: API-key validation against the Responses endpoint, and per-model switches to omit the prompt cache key (Responses), send no `cache_control` markers (Anthropic), and authenticate with a bearer token (Google).
+
 ### Fixed
 
 - Bedrock Mantle models pinned to a regional host (e.g. `https://bedrock-mantle.us-east-1.api.aws/openai/v1` in `models.yml`) now sign for that region instead of failing with 401 when `AWS_REGION` names another.

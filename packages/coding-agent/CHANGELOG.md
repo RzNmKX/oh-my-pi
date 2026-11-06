@@ -856,6 +856,7 @@
 - Prewalk no longer hands a subagent to its cheap model when the subagent messages its parent or another agent (`write agent://…`) before its first file edit ([#18322](https://github.com/can1357/oh-my-pi/pull/18322) by [@1vivy](https://github.com/1vivy))
 ### Added
 
+- Listed `PALANTIR_API_KEY` among the provider environment variables in `--help`.
 - Python eval cells are stored with stable 1-based ids: `run` reruns a cell without resending its source, `edit` applies exact-match edits atomically, `replay` reruns a range in order, and `list` shows each cell's source, last output, revision, run count, and whether it ran in an earlier kernel (after a reset, crash, or restart).
 - Listed `PALANTIR_API_KEY` among the provider environment variables in `--help`.
 - Python eval cells are stored with stable 1-based ids: `run` reruns a cell without resending its source, `edit` applies exact-match edits atomically, `replay` reruns a range in order, `drop` retires a cell so replays skip it, and `list` shows each cell's source, last output, revision, run count, and whether it ran in an earlier kernel (after a reset, crash, or restart); `list` takes `cell` or `from`/`through` to show part of the store. Cells are recorded in the session, so each session and branch keeps its own and they come back after `/resume`, a restart, or a rewind (without their output).

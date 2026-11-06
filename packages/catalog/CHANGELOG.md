@@ -225,6 +225,9 @@
 
 - Fixed Mistral discovery listing embedding, OCR, moderation, transcription, and speech models as chat models; only rows with `capabilities.completion_chat` are offered, with context, image input, and reasoning read from the row ([#18244](https://github.com/can1357/oh-my-pi/pull/18244) by [@VeigaPunk](https://github.com/VeigaPunk))
 - A failed refresh no longer replaces a cached catalog whose models carry request headers with an empty snapshot; the next launch refetches it instead ([#18227](https://github.com/can1357/oh-my-pi/issues/18227))
+### Added
+
+- Added the `palantir-foundry` provider for the Foundry LLM proxy: models addressed by Foundry id across its anthropic, openai/v1, google/v1 and xai/v1 routes, live model discovery with per-model routes, and the `omit-prompt-cache-key`, `supports-prompt-cache-control` and `bearer-auth` compat axes.
 
 ## [18.17.0] - 2026-11-06
 
