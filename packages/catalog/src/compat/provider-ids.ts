@@ -71,6 +71,7 @@ export type KnownProvider =
 	| "opencode-zen"
 	| "openrouter"
 	| "otari"
+	| "palantir-foundry"
 	| "qianfan"
 	| "qwen-portal"
 	| "sakana"
