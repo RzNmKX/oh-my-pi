@@ -234,6 +234,7 @@
 - `auth-gateway stdio` and `serve` no longer reject credentialless Apple on-device models ([#18370](https://github.com/can1357/oh-my-pi/issues/18370))
 ### Fixed
 
+- Bedrock Mantle models pinned to a regional host (e.g. `https://bedrock-mantle.us-east-1.api.aws/openai/v1` in `models.yml`) now sign for that region instead of failing with 401 when `AWS_REGION` names another.
 - Fixed OpenAI Responses-compatible proxies crashing a turn when the finished reasoning item lists a `null` summary part.
 
 ## [18.17.0] - 2026-11-06
