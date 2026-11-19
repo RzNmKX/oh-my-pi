@@ -214,10 +214,13 @@ describe("Palantir Foundry provider catalog", () => {
 			contextWindow: 1_047_576,
 			maxTokens: 32_768,
 		});
+		// Foundry's "Grok 420" alias prices as the canonical xAI row, whatever its current rates.
+		const grok420 = getBundledModels("xai").find(model => model.id === "grok-4.20-beta-latest-reasoning");
+		if (!grok420) throw new Error("Expected the canonical xAI Grok 4.20 reasoning row");
 		expect(models[5]).toMatchObject({
 			id: "grok-420-reasoning-latest",
 			requestModelId: "ri.language-model-service..language-model.grok-420-reasoning-latest",
-			cost: { input: 2, output: 6, cacheRead: 0.2, cacheWrite: 0 },
+			cost: grok420.cost,
 			contextWindow: 2_000_000,
 			maxTokens: 30_000,
 		});
