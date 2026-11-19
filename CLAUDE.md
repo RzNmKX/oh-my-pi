@@ -41,7 +41,7 @@ mv ~/.bun/bin/omp.exe ~/.bun/bin/omp.exe.retired-$(date +%Y%m%d)-<old-version>
 cp packages/coding-agent/dist/omp.exe ~/.bun/bin/omp.exe
 
 # 4. Verify
-omp -v                                  # -> omp/18.17.0
+omp -v                                  # -> omp/19.0.0
 omp --smoke-test                        # -> smoke-test: ok
 omp -p --no-session "say hi"            # -> should reply, not crash
 ```
@@ -77,25 +77,50 @@ rebasing the fork commits instead.
 
 ## Fork customizations
 
-Branch `upgrade/18.17.0`, cut from upstream tag `v18.17.0`. Port these onto the
+Branch `upgrade/19.0.0`, cut from upstream tag `v19.0.0`. Port these onto the
 next release tag when upgrading:
 
 | Commit | Change |
 |---|---|
-| `6a7719889f` | fix(ai): tolerate `null` summary parts in finished Responses reasoning items |
-| `c2b21428c0` | feat(coding-agent): load project-root `CLAUDE.md` beside `AGENTS.md` and `.claude/CLAUDE.md` |
-| `20cf19ebaa` | fix(ai): SigV4-sign Bedrock Mantle requests for a pinned host's region, not `AWS_REGION` |
-| `1aa0e59f5a`, `364edfce83`, `c5653cb8b8` | feat(coding-agent): Python eval cell store (`run`/`edit`/`replay`/`drop`/`list` by cell id), journaled per session as `eval-python-cell` custom entries |
-| `2d743dbbdc`, `a5e680116f` | feat(catalog): Palantir Foundry provider (`palantir-foundry`, `PALANTIR_API_KEY`) |
+| `c044720504` | fix(ai): tolerate `null` summary parts in finished Responses reasoning items |
+| `e5d99d9985` | feat(coding-agent): load project-root `CLAUDE.md` beside `AGENTS.md` and `.claude/CLAUDE.md` |
+| `c869c862c9` | fix(ai): SigV4-sign Bedrock Mantle requests for a pinned host's region, not `AWS_REGION` |
+| `b113105e6a`, `d84c428c69`, `76f7f654d4` | feat(coding-agent): Python eval cell store (`run`/`edit`/`replay`/`drop`/`list` by cell id), journaled per session as `eval-python-cell` custom entries |
+| `40427e1ff2`, `c684040a3c`, `666426787a`, `96edd8b706` | feat(catalog): Palantir Foundry provider (`palantir-foundry`, `PALANTIR_API_KEY`); parenthetically qualified display names ("Gemini 4 Carbon (Experimental)") price from the unqualified id |
+| `8c7c23b597` | docs: fork changelog entries under `[Unreleased]` |
+
+Cherry-picked changelog entries land inside whichever released section has the
+matching context, not under `[Unreleased]`. Move them after porting.
 
 The Palantir port touches catalog KDL and regenerates `rules.json`,
-`auth-ids.ts`, `provider-ids.ts`, and `models.json`. On conflicts, resolve the
-KDL and source, then regenerate from `packages/catalog` (`bun run gen:compat`,
-`bun run gen:models`) rather than merging generated files by hand.
+`auth-ids.ts`, `provider-ids.ts`, and `models.json`. On conflicts, take
+upstream's generated files, resolve the KDL and source, then regenerate from
+`packages/catalog`: `bun run gen:compat`, then
+`bun scripts/generate-models.ts --provider palantir-foundry`. The `--provider`
+form adds only the Palantir seed rows (about 3.7 KB); a full `gen:models`
+re-pulls every upstream source and drifts the rest of the catalog.
+
+The eval cell store conflicts in `src/tools/eval.ts` whenever upstream edits the
+eval schema or `#execute` preamble. 19.0.0 added `noteEvalPreludesNamed` (now
+called for new cells and for each stored cell's source).
 
 Dropped at the 18.17.0 upgrade: `/collab web` (branch `origin/austin`) and the
 fork's Bedrock model discovery. Upstream now layers the models.dev catalog onto
 `amazon-bedrock` at runtime, so new Claude models appear without a rebuild.
+
+### Python under `bun test`
+
+Since 19.0.0 the kernel prefers `python3` over `python`, and under `bun test`
+the availability probe is skipped, so the first candidate runs unprobed. On
+this machine `python3` resolves only to the Microsoft Store stub
+(`WindowsApps\python3.exe`, exit 49), which fails every Python eval test. Run
+them with WindowsApps off `PATH`:
+
+```sh
+PATH="$(echo "$PATH" | tr ':' '\n' | grep -v -i windowsapps | paste -sd:)" bun test test/tools/eval-cells.test.ts
+```
+
+Real sessions are unaffected: outside tests the probe skips the stub.
 
 ## User config that depends on this fork
 
