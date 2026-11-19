@@ -229,6 +229,10 @@
 
 - Added the `palantir-foundry` provider for the Foundry LLM proxy: models addressed by Foundry id across its anthropic, openai/v1, google/v1 and xai/v1 routes, live model discovery with per-model routes, and the `omit-prompt-cache-key`, `supports-prompt-cache-control` and `bearer-auth` compat axes.
 
+### Fixed
+
+- Fixed Palantir Foundry discovery dropping models whose display name carries a parenthetical qualifier, such as Gemini 4 Carbon (Experimental).
+
 ## [18.17.0] - 2026-11-06
 
 ### Added

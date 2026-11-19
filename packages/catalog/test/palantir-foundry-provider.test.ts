@@ -297,6 +297,66 @@ describe("Palantir Foundry provider catalog", () => {
 		});
 	});
 
+	it("prices a parenthetically qualified Foundry model as its unqualified canonical model", async () => {
+		const fetchImpl: FetchImpl = async (input, init) => {
+			if (String(input).includes("catalog.stencil.so")) {
+				return new Response(
+					JSON.stringify({
+						google: {
+							models: {
+								"gemini-4-carbon": {
+									name: "Gemini 4 Carbon",
+									tool_call: true,
+									reasoning: true,
+									limit: { context: 1_048_576, output: 65_536 },
+									cost: { input: 3, output: 18, cache_read: 0.3 },
+									modalities: { input: ["text", "image"] },
+								},
+							},
+						},
+					}),
+					{ headers: { "Content-Type": "application/json" } },
+				);
+			}
+			const body = JSON.parse(String(init?.body)) as RecordedRequest["body"];
+			if (body.requests[0]?.name === "HomeProjectRidQuery") {
+				return sseResponse({ homeProject: { rid: "ri.compass.main.folder.home" } });
+			}
+			return sseResponse({
+				languageModelsV4: {
+					nextPageToken: null,
+					values: [
+						modelRecord({
+							rid: "ri.language-model-service..language-model.gemini-4-carbon",
+							displayName: "Gemini 4 Carbon (Experimental)",
+							modelCreator: "GOOGLE_GEMINI",
+							inputTypes: ["GEMINI_CHAT", "GENERIC_CHAT_COMPLETION"],
+							vision: true,
+							contextWindow: 1_048_576,
+							maxOutputTokens: 65_536,
+						}),
+					],
+				},
+			});
+		};
+		const fetchDynamicModels = palantirFoundryModelManagerOptions({
+			apiKey: "secret-token",
+			fetch: fetchImpl,
+		}).fetchDynamicModels;
+		if (!fetchDynamicModels) throw new Error("Expected credentialed Foundry discovery");
+
+		const models = await fetchDynamicModels();
+
+		expect(models).toHaveLength(1);
+		expect(models?.[0]).toMatchObject({
+			id: "gemini-4-carbon-experimental",
+			name: "Gemini 4 Carbon (Experimental) (Foundry)",
+			api: "google-generative-ai",
+			requestModelId: "ri.language-model-service..language-model.gemini-4-carbon",
+			cost: { input: 3, output: 18, cacheRead: 0.3 },
+		});
+	});
+
 	it("derives every route from the Foundry origin, whatever route the caller passes", async () => {
 		const urls: string[] = [];
 		const fetchImpl: FetchImpl = async (input, init) => {

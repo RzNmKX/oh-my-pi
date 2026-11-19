@@ -209,13 +209,20 @@ function mapPalantirModel(
 		return null;
 	}
 
-	const id = value.displayName
-		.trim()
+	const displayName = value.displayName.trim();
+	const id = displayName
 		.toLowerCase()
 		.replace(/\s+\(([^)]+)\)$/, "-$1")
 		.replace(/\s+/g, "-");
 	if (!id) return null;
 	const referenceIds = [id];
+	// "Gemini 4 Carbon (Experimental)" keeps its qualifier in the id but prices
+	// as the unqualified canonical model ("gemini-4-carbon").
+	const unqualifiedId = displayName
+		.toLowerCase()
+		.replace(/\s+\([^)]+\)$/, "")
+		.replace(/\s+/g, "-");
+	if (unqualifiedId && unqualifiedId !== id) referenceIds.push(unqualifiedId);
 	if (id === "grok-420-reasoning-latest") {
 		referenceIds.push("grok-4.20-beta-latest-reasoning");
 	} else if (id === "grok-420-non-reasoning-latest") {
@@ -250,7 +257,7 @@ function mapPalantirModel(
 	}
 	return {
 		id,
-		name: `${value.displayName.trim()} (Foundry)`,
+		name: `${displayName} (Foundry)`,
 		api,
 		provider: "palantir-foundry",
 		baseUrl: modelBaseUrl,
