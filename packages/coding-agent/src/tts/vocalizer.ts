@@ -8,7 +8,7 @@
  * - Mechanical (default): deltas run through a {@link SpeakableStream} — which
  *   drops code/tables/markup, speaks link labels and URL hosts, and cuts
  *   speakable segments the moment a boundary appears — and each ready segment
- *   is pushed to the TTS worker.
+ *   is pushed to the active speech stream.
  * - Enhanced (`speech.enhanced`, requires a session-wired
  *   {@link SpeechEnhancer}): deltas accumulate into fence-aware markdown
  *   blocks; each block (small ones coalesced) is rewritten into natural spoken
@@ -55,7 +55,14 @@ import { BlockAccumulator, type SpeechEnhancer } from "./speech-enhancer";
 import { createStreamingPlayer, DUCK_GAIN } from "./streaming-player";
 import { type TtsStreamHandle, ttsClient } from "./tts-client";
 
-import { cfgSpeechCloud, cfgSpeechEnabled, cfgSpeechEnhanced, cfgSpeechSpeed, cfgSpeechVoice } from "./settings";
+import {
+	cfgSpeechCloud,
+	cfgSpeechEnabled,
+	cfgSpeechEnhanced,
+	cfgSpeechRemoteVoice,
+	cfgSpeechSpeed,
+	cfgSpeechVoice,
+} from "./settings";
 
 /** Quiet time on the delta stream before the buffered partial is spoken. */
 const IDLE_FLUSH_MS = 1000;
@@ -84,19 +91,24 @@ export interface VocalizerModelSource {
 	getSessionId?: () => string | undefined;
 }
 
-/** Resolve the first speech-role candidate that the local streaming worker can run. */
-export function resolveLocalSpeechModelId(source: VocalizerModelSource): string {
-	return (
-		resolveVocalizerSpeechChain(source).find(model => model.api === "local-inference")?.id ?? TTS_LOCAL_MODELS[0].key
-	);
+export type SpeechTarget =
+	| { kind: "local"; modelKey: string }
+	| { kind: "remote"; model: Model<Api>; apiKey: ApiKeyResolver };
+
+/** `omp say` runs only the first eligible model, with the same cloud opt-in as vocalization. */
+export function resolveSpeechTarget(source: VocalizerModelSource): SpeechTarget {
+	const first = resolveVocalizerSpeechChain(source)[0];
+	if (first && isSpeechApi(first.api)) {
+		return { kind: "remote", model: first, apiKey: source.registry.resolver(first, source.getSessionId?.()) };
+	}
+	return { kind: "local", modelKey: first?.id ?? TTS_LOCAL_MODELS[0].key };
 }
 
 /**
  * Speech-role candidates the vocalizer can play, in chain order: local models,
  * plus (with `speech.cloud` on) explicitly configured cloud speech models that
  * return WAV. With `speech.cloud` off, or for unconfigured cloud defaults,
- * speech stays on-device. `models.offline` admits only the session provider's
- * models, as for {@link resolveLocalSpeechModelId}.
+ * speech stays on-device. `models.offline` admits only the session provider's models.
  */
 export function resolveVocalizerSpeechChain(source: VocalizerModelSource): Model<Api>[] {
 	const pool = roleCandidatePool("speech", source.settings, source.registry);
@@ -152,6 +164,8 @@ export class Vocalizer {
 	#enhancer: SpeechEnhancer | null = null;
 	/** Live per-session settings and registry used to resolve the speech role. */
 	#modelSource: VocalizerModelSource | null = null;
+	/** An offline provider change must cancel streams opened under the previous policy. */
+	#offlineProvider: string | undefined;
 	/** Cloud speech models (`provider/id`) that failed permanently, mapped to when they may be tried again. */
 	#cloudCooldowns = new Map<string, number>();
 	/** Fires when the delta stream goes quiet mid-sentence; speaks the partial. */
@@ -187,10 +201,19 @@ export class Vocalizer {
 		this.#cloudCooldowns.clear();
 	}
 
-	/** Stop any active local synthesis when the session provider no longer permits it. */
+	/** Offline speech may use only the active provider, including a same-provider cloud voice. */
 	enforceProviderPolicy(): boolean {
 		const source = this.#modelSource;
-		if (cfgOffline.get(source?.settings ?? settings) && source?.getSessionProvider?.() !== "local") {
+		if (!cfgOffline.get(source?.settings ?? settings)) {
+			this.#offlineProvider = undefined;
+			return true;
+		}
+		const provider = source?.getSessionProvider?.();
+		if (this.#offlineProvider !== provider) {
+			this.clear();
+			this.#offlineProvider = provider;
+		}
+		if (!source || !provider || (provider !== "local" && !cfgSpeechCloud.get(source.settings))) {
 			this.clear();
 			return false;
 		}
@@ -385,6 +408,7 @@ export class Vocalizer {
 			const segments = utterance.speakable.push(spoken.endsWith("\n") ? spoken : `${spoken}\n`);
 			if (segments.length === 0) return;
 			if (!utterance.handle) utterance.handle = this.#openSession(utterance.abort);
+			if (!utterance.handle) return;
 			for (const segment of segments) utterance.handle.push(segment);
 		});
 	}
@@ -423,8 +447,8 @@ export class Vocalizer {
 		if (segments.length === 0 || !this.enforceProviderPolicy()) return;
 		if (!this.#handle) {
 			const abort = new AbortController();
-			this.#liveAborts.add(abort);
 			this.#handle = this.#openSession(abort);
+			if (!this.#handle) return;
 		}
 		for (const segment of segments) this.#handle.push(segment);
 	}
@@ -433,7 +457,7 @@ export class Vocalizer {
 	 * Open a streaming-synthesis session and chain its playback after any
 	 * prior utterance's, so sequential utterances never overlap.
 	 */
-	#openSession(abort: AbortController): TtsStreamHandle {
+	#openSession(abort: AbortController): TtsStreamHandle | null {
 		const source = this.#modelSource;
 		const sessionSettings = source?.settings ?? settings;
 		const voice = cfgSpeechVoice.get(sessionSettings) || DEFAULT_TTS_VOICE;
@@ -445,13 +469,18 @@ export class Vocalizer {
 				)
 			: [];
 		const first = chain[0];
+		// Never fall back to the bundled worker in an offline, non-local session,
+		// even when every matching cloud model is cooling down.
+		if (!first && this.#offlineProvider && this.#offlineProvider !== "local") return null;
+		const sessionId = source?.getSessionId?.();
 		// A local head streams through the worker; a cloud head synthesizes per segment.
 		const handle =
 			source && first && first.api !== "local-inference"
 				? createCloudSpeechStream({
 						chain,
-						resolveApiKey: model => source.registry.resolver(model, source.getSessionId?.()),
-						sessionId: source.getSessionId?.(),
+						resolveApiKey: model => source.registry.resolver(model, sessionId),
+						sessionId,
+						remoteVoice: cfgSpeechRemoteVoice.get(sessionSettings) || undefined,
 						localVoice: voice,
 						localSpeed: speed,
 						onPermanentFailure: model =>

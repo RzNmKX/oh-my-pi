@@ -34,7 +34,7 @@ export const cfgTtsLocalSpeed = register({
 		group: "Services",
 		label: "Local TTS Speed",
 		description:
-			"Speaking rate of the local TTS backend (media.speech.speak, omp say). 1 = normal; clamped to 0.8–1.3",
+			"Speaking rate for local media.speech.speak and for omp say (Phonon or openai-speech). 1 = normal; clamped to 0.8–1.3",
 		options: TTS_SPEED_OPTIONS,
 	},
 });
@@ -60,7 +60,7 @@ export const cfgSpeechCloud = register({
 		group: "Services",
 		label: "Cloud Speech Vocalization",
 		description:
-			"Vocalize through the configured cloud speech models (openai-speech/xai-tts/xiaomi-tts) in modelRoles.speech and its fallbacks, sending each spoken segment to that endpoint. Off keeps vocalization on local Phonon",
+			"Allow spoken replies and omp say to send each segment to explicitly configured WAV speech models in modelRoles.speech or its fallbacks. Off keeps both on local Phonon",
 	},
 });
 
@@ -110,6 +110,19 @@ export const cfgSpeechVoice = register({
 	},
 });
 
+export const cfgSpeechRemoteVoice = register({
+	id: "speech.remoteVoice",
+	type: "string",
+	default: undefined,
+	ui: {
+		tab: "providers",
+		group: "Services",
+		label: "Remote Speech Voice",
+		description:
+			"Voice name for cloud vocalization and omp say, e.g. vivian for Qwen3-TTS. Unset uses each model's configured voice or the provider default",
+	},
+});
+
 export const cfgSpeechSpeed = register({
 	id: "speech.speed",
 	type: "number",
@@ -118,7 +131,7 @@ export const cfgSpeechSpeed = register({
 		tab: "providers",
 		group: "Services",
 		label: "Speech Vocalization Speed",
-		description: "Speaking rate when reading the assistant's output aloud. 1 = normal; clamped to 0.8–1.3",
+		description: "Speaking rate for Phonon and openai-speech vocalization. 1 = normal; clamped to 0.8–1.3",
 		options: TTS_SPEED_OPTIONS,
 	},
 });

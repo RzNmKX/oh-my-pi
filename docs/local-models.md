@@ -213,9 +213,36 @@ The `speech` role accepts TTS catalog models and the `dictation` role accepts ST
 | -------------- | ------------------------------------- | --------- | -------- | --------------------------------------- |
 | `local/phonon-31m` | `gradium/phonon-31m-en` (pinned revision) | GGUF q8 | ~68 MB (64.5 MB weights + 12 voice embeddings) | 24 kHz Phonon 31M, English only, native omp-natives TTS |
 
-Phonon voice selection remains independent of the model role. Set `tts.localVoice` for `media.speech.speak` files and `speech.voice` for assistant-output vocalization. Available local voice ids are `harper` (default), `hadley`, `delia`, `everly` (American female), `easton`, `preston`, `miles`, `trevor` (American male), `maeve`, `bryony` (British female), `edwin`, and `hugh` (British male). Changing voices does not download another model. Speaking rate is likewise split: `tts.localSpeed` for the `tts` tool and `omp say`, `speech.speed` for vocalization (both default `1`, clamped to `0.8`–`1.3`). Legacy Kokoro voice settings migrate automatically (`af_*`→`harper`, `am_*`→`easton`, `bf_*`→`maeve`, `bm_*`→`edwin`).
+Phonon voice selection remains independent of the model role. Set `tts.localVoice` for `media.speech.speak` files and `omp say`, and `speech.voice` for assistant-output vocalization. Available local voice ids are `harper` (default), `hadley`, `delia`, `everly` (American female), `easton`, `preston`, `miles`, `trevor` (American male), `maeve`, `bryony` (British female), `edwin`, and `hugh` (British male). Changing voices does not download another model. Speaking rate is likewise split: `tts.localSpeed` for local `media.speech.speak` and `omp say`, `speech.speed` for vocalization (both default `1`, clamped to `0.8`–`1.3`). Legacy Kokoro voice settings migrate automatically (`af_*`→`harper`, `am_*`→`easton`, `bf_*`→`maeve`, `bm_*`→`edwin`).
 
-`speech.enabled` (spoken replies) stays on local Phonon unless `speech.cloud` is on. With it on, an explicitly configured cloud model first in the role chain speaks each segment as WAV (models whose `speechFormats` lack `wav` are skipped). A failing model is dropped for the rest of the utterance; one that fails with a missing key, a 4xx other than 408/425/429, or audio that is not decodable WAV is skipped for five minutes. Cloud segments use the model's configured `voice` and the provider's default rate; `speech.voice` and `speech.speed` apply to local synthesis only. Audio from a fallback model with another sample rate is resampled to the utterance's first rate, and a warning is logged when every model in the chain failed.
+Spoken replies and `ask` questions (`speech.enabled`), as well as `omp say`, stay on Phonon unless you enable `speech.cloud`. With it on, an explicitly configured HTTP speech model can handle one WAV request per spoken segment. The speech role skips models whose `speechFormats` exclude `wav`. This example uses an OpenAI-compatible `/audio/speech` endpoint such as vLLM-Omni serving Qwen3-TTS:
+
+```yaml
+# ~/.omp/agent/models.yml
+providers:
+  qwen-tts:
+    baseUrl: http://127.0.0.1:8002/v1
+    auth: none
+    models:
+      - id: qwen3-tts
+        api: openai-speech
+```
+
+```yaml
+# ~/.omp/agent/config.yml
+modelRoles:
+  speech: qwen-tts/qwen3-tts
+speech:
+  enabled: true
+  cloud: true
+  remoteVoice: vivian
+```
+
+`speech.remoteVoice` overrides the HTTP model's `voice`. Leave it unset to use each model's configured voice or the provider default. `openai-speech` also receives `speech.speed` for replies and questions, or `tts.localSpeed` for `omp say`. `xai-tts` and `xiaomi-tts` use their default rates.
+
+`omp say "Hello" --voice vivian --speed 1.1 --out hello.wav` saves one WAV without playing it. The command uses only the first eligible model and fails on a bad segment rather than writing a partial file. `--model phonon-31m` forces local speech and requires a Phonon voice. `omp say` does not require `speech.enabled`. In `models.offline` mode it stays local; spoken replies can only use the session provider.
+
+Spoken replies and questions follow the speech fallback chain. A failing model is dropped for the rest of the utterance; one that fails with a missing key, a 4xx other than 408/425/429, or audio that is not decodable WAV is skipped for five minutes. Audio from a fallback model with another sample rate is resampled to the utterance's first rate, and a warning is logged when every model in the chain failed.
 
 ### Speech to text
 

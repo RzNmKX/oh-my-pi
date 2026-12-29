@@ -154,7 +154,7 @@ export const renderSystemHelp = {
 } satisfies CommandMetadata;
 
 export const sayHelp = {
-	description: "Synthesize text with the local TTS engine and play it through the speakers",
+	description: "Speak text or save a WAV using the speech role (local unless speech.cloud is enabled)",
 } satisfies CommandMetadata;
 
 export const searchHelp = { description: "Test web search providers" } satisfies CommandMetadata;

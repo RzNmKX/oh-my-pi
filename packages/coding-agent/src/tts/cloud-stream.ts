@@ -13,10 +13,9 @@
  */
 import type { Api, ApiKeyResolver, Model } from "@oh-my-pi/pi-ai";
 import * as AIError from "@oh-my-pi/pi-ai/error";
-import { synthesizeSpeech } from "@oh-my-pi/pi-ai/speech";
 import { logger } from "@oh-my-pi/pi-utils";
-import { AudioChunkChannel, type TtsAudio, type TtsStreamHandle, ttsClient } from "./tts-client";
-import { decodeWav, resamplePcm } from "./wav";
+import { createSegmentStream, synthesizeRemoteSegment, UndecodableSpeechError } from "./remote-stream";
+import { type TtsAudio, type TtsStreamHandle, ttsClient } from "./tts-client";
 
 export interface CloudSpeechStreamOptions {
 	/** Candidates in attempt order: cloud speech models, optionally followed by local ones. */
@@ -24,17 +23,14 @@ export interface CloudSpeechStreamOptions {
 	resolveApiKey(model: Model<Api>): ApiKeyResolver;
 	/** Session the utterance belongs to. */
 	sessionId?: string;
-	/** Voice and speed for a local candidate. */
+	/** Optional override of each cloud model's default voice. */
+	remoteVoice?: string;
+	/** Phonon voice and speaking rate (also used by openai-speech). */
 	localVoice: string;
 	localSpeed: number;
 	/** A cloud model failed in a way that retrying cannot fix without a configuration change. */
 	onPermanentFailure(model: Model<Api>): void;
 	signal: AbortSignal;
-}
-
-/** Thrown when a candidate answered with audio the vocalizer cannot decode. */
-class UndecodableSpeechError extends Error {
-	override readonly name = "UndecodableSpeechError";
 }
 
 /** Client statuses that may succeed when the same request is sent again. */
@@ -61,16 +57,7 @@ const modelLabel = (model: Model<Api>): string => `${model.provider}/${model.id}
 
 export function createCloudSpeechStream(options: CloudSpeechStreamOptions): TtsStreamHandle {
 	const { chain, signal } = options;
-	const channel = new AudioChunkChannel(() => signal.removeEventListener("abort", close));
 	let active = 0;
-	let index = 0;
-	let sampleRate: number | undefined;
-	let tail = Promise.resolve();
-	function close(): void {
-		channel.close();
-	}
-	if (signal.aborted) close();
-	else signal.addEventListener("abort", close, { once: true });
 
 	const synthesizeWith = async (model: Model<Api>, text: string): Promise<TtsAudio> => {
 		if (model.api === "local-inference") {
@@ -82,16 +69,13 @@ export function createCloudSpeechStream(options: CloudSpeechStreamOptions): TtsS
 			if (!audio) throw new Error("local synthesis returned no audio");
 			return audio;
 		}
-		const { audio } = await synthesizeSpeech(
-			model,
-			{ text, format: "wav" },
-			{ apiKey: options.resolveApiKey(model), signal, sessionId: options.sessionId },
-		);
-		try {
-			return decodeWav(audio);
-		} catch (error) {
-			throw new UndecodableSpeechError(error instanceof Error ? error.message : String(error));
-		}
+		return synthesizeRemoteSegment(model, text, {
+			apiKey: options.resolveApiKey(model),
+			signal,
+			sessionId: options.sessionId,
+			voice: options.remoteVoice,
+			speed: options.localSpeed,
+		});
 	};
 
 	const synthesizeSegment = async (text: string): Promise<TtsAudio | null> => {
@@ -116,29 +100,5 @@ export function createCloudSpeechStream(options: CloudSpeechStreamOptions): TtsS
 		return null;
 	};
 
-	return {
-		push(text: string): void {
-			if (signal.aborted || active >= chain.length) return;
-			const segmentIndex = index++;
-			tail = tail.then(async () => {
-				if (signal.aborted || active >= chain.length) return;
-				const audio = await synthesizeSegment(text);
-				if (!audio) {
-					close();
-					return;
-				}
-				sampleRate ??= audio.sampleRate;
-				channel.push({
-					index: segmentIndex,
-					text,
-					pcm: resamplePcm(audio.pcm, audio.sampleRate, sampleRate),
-					sampleRate,
-				});
-			});
-		},
-		end(): void {
-			tail = tail.then(close);
-		},
-		chunks: channel.iterator(),
-	};
+	return createSegmentStream(signal, synthesizeSegment);
 }
