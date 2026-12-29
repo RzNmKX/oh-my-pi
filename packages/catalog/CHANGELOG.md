@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Added
+
+- Added the `palantir-foundry` provider for the Foundry LLM proxy: models addressed by Foundry id across its anthropic, openai/v1, google/v1 and xai/v1 routes, live model discovery with per-model routes, and the `omit-prompt-cache-key`, `supports-prompt-cache-control` and `bearer-auth` compat axes.
+- Bedrock Mantle dynamic discovery now merges frontier models (`openai.gpt-*`, `xai.*` on Responses; `anthropic.*` on Messages; excluding `openai.gpt-oss-*`) across regional hosts, pins each model's concrete regional endpoint, hydrates pricing/limits/modalities from `models.dev`, and scopes cache entries per AWS profile and region list.
+
+### Fixed
+
+- Fixed Palantir Foundry discovery dropping models whose display name carries a parenthetical qualifier, such as Gemini 4 Carbon (Experimental).
+- Google model streams now honor a per-model `compat.streamIdleTimeoutMs` override even when the provider has no catalog timeout.
+
 ## [19.9.0] - 2026-12-29
 
 ### Added

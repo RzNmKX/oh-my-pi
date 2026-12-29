@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Added
+
+- Discover Palantir Foundry models using `PALANTIR_API_KEY`, retaining each model's native route.
+- Store Python eval cells per session branch. Use `list`, `run`, `edit`, `replay`, and `drop` with stable cell numbers. Resuming restores source, not live variables or output.
+- Select a WAV-capable HTTP speech model in `modelRoles.speech` and enable `speech.cloud` for remote vocalization. `speech.remoteVoice` selects the provider voice.
+
+### Changed
+
+- Load standalone project `CLAUDE.md` alongside other context files at the same directory depth.
+
 ## [19.9.0] - 2026-12-29
 
 ### Breaking Changes
