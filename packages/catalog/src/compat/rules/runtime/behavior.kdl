@@ -169,6 +169,9 @@ behavior {
 	// ids that Bedrock rejects or misroutes.
 	exclude-models provider="amazon-bedrock" exact="jp.anthropic.claude-opus-5" exact="openai.gpt-5.4" \
 		exact="openai.gpt-5.5" exact="openai.gpt-5.6-luna" exact="openai.gpt-5.6-sol" exact="openai.gpt-5.6-terra"
+	// Mantle discovery admits only frontier Messages and Responses routes.
+	// Keep the open-weight wire routes below for explicitly configured models.
+	exclude-models provider="bedrock-mantle" prefix="openai.gpt-oss-" prefix="google.gemma-4"
 	// [1m] is a Claude Code selector convention, not an inference id.
 	exclude-models provider="zai" glob="*[1m]"
 	// Anthropic's retired snapshots and their aliases reject inference requests
@@ -349,7 +352,8 @@ behavior {
 	// model (gpt-oss included) at /v1/chat/completions.
 	api-routes provider="bedrock-mantle" default="openai-completions" {
 		route "anthropic-messages" prefix="anthropic."
-		route "openai-responses" prefix="openai.gpt-5" prefix="openai.gpt-6" prefix="xai." prefix="google.gemma-4"
+		route "openai-completions" prefix="openai.gpt-oss-"
+		route "openai-responses" prefix="openai.gpt-" prefix="xai." prefix="google.gemma-4"
 	}
 	// GLM-5.3-Flash is available on Z.AI's native chat-completions API but
 	// not its Anthropic-compatible coding endpoint (#10539).

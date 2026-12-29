@@ -17,6 +17,8 @@ import { normalizeStencilCloudOrigin } from "../wire/stencil-cloud";
 export interface ModelCacheProviderIdOptions {
 	apiKey?: string;
 	baseUrl?: string;
+	cacheScope?: string;
+	discoveryBaseUrls?: readonly string[];
 }
 
 const CREDENTIAL_SCOPED_MODEL_CACHE_PROVIDERS: Readonly<Record<string, true>> = {
@@ -60,6 +62,8 @@ const CREDENTIAL_SCOPED_MODEL_CACHE_PROVIDERS: Readonly<Record<string, true>> = 
 	// A Modal proxy token is workspace-scoped and the roster is the endpoints it
 	// may call, so a shared namespace would serve one workspace's ids to another.
 	modal: true,
+	// Mantle's regional roster and ListModels permissions vary by account.
+	"bedrock-mantle": true,
 	// A Refuseless key lists its account's private models and bills its
 	// account rates, and discovery is authoritative.
 	refuseless: true,
@@ -105,6 +109,8 @@ export function resolvePiNativeModelCacheProviderId(
  * `undefined` when `cacheProviderId` is not scoped by credential.
  */
 export function sharedModelCachePrefix(providerId: string, cacheProviderId: string): string | undefined {
+	// Never borrow an authoritative AWS roster from another account or region.
+	if (providerId === "bedrock-mantle") return undefined;
 	if (!isCredentialScopedModelCacheProvider(providerId)) return undefined;
 	const end = cacheProviderId.lastIndexOf(":");
 	return end === -1 ? undefined : cacheProviderId.slice(0, end + 1);
@@ -371,6 +377,15 @@ export function resolveModelCacheProviderId(providerId: string, options: ModelCa
 			const scope = `${options.apiKey ?? ""}\u0000${baseUrl}`;
 			return `openrouter:pseudo-api:${Bun.hash(scope).toString(36)}`;
 		}
+		case "bedrock-mantle": {
+			const endpoints = options.discoveryBaseUrls?.length ? options.discoveryBaseUrls : [options.baseUrl];
+			const scope = JSON.stringify([options.cacheScope ?? options.apiKey, endpoints]);
+			return `bedrock-mantle:models-v1:${Bun.hash(scope).toString(36)}`;
+		}
+		case "palantir-foundry":
+			// v1: API-specific routes; v2: KDL wire policy; v3: pricing for
+			// parenthetically qualified models via their unqualified ids.
+			return "palantir-foundry:per-model-routes-v3";
 		case "vllm": {
 			// v2: qwen3.8 rows cached before the reasoning/template-effort upgrade
 			// carry `reasoning: false` and must be refetched.

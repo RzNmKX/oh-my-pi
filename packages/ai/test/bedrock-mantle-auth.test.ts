@@ -22,6 +22,10 @@ const model = testModel({
 const context = { messages: [userMessage("Say hello")] };
 const cleanAwsEnv = {
 	AWS_BEARER_TOKEN_BEDROCK: undefined,
+	AWS_BEDROCK_MANTLE_REGIONS: undefined,
+	AWS_CONTAINER_CREDENTIALS_RELATIVE_URI: undefined,
+	AWS_CONTAINER_CREDENTIALS_FULL_URI: undefined,
+	AWS_WEB_IDENTITY_TOKEN_FILE: undefined,
 	AWS_ACCESS_KEY_ID: undefined,
 	AWS_SECRET_ACCESS_KEY: undefined,
 	AWS_SESSION_TOKEN: undefined,
@@ -79,20 +83,81 @@ test("uses the selected profile region when environment regions are absent", asy
 });
 
 test.each([
-	["bearer token", bearer, true],
-	["SigV4-only credentials", sigV4, false],
-] as const)("gates account discovery for %s", async (_name, credentials, authenticated) => {
+	["bearer token", bearer, "Bearer test-token"],
+	["SigV4 credentials", sigV4, "/eu-west-2/bedrock-mantle/aws4_request"],
+] as const)("limits %s discovery to the configured non-US region", async (_name, credentials, authorization) => {
 	const { fetch, requests } = captureRequests(rejected);
 	await withAws({ ...credentials, AWS_REGION: "eu-west-2" }, async () => {
 		const config = getProviderDefinition(provider)?.prepareModelDiscovery?.({ fetch });
-		expect(config?.authenticated).toBe(authenticated);
-		expect(config?.baseUrl).toBe(authenticated ? endpoint("eu-west-2") : undefined);
-		if (authenticated) await config?.fetch?.("https://bedrock-mantle.eu-west-2.api.aws/v1/models", { method: "GET" });
+		expect(config?.authenticated).toBeTrue();
+		expect(config?.baseUrl).toBe(endpoint("eu-west-2"));
+		expect(config?.discoveryBaseUrls).toEqual([endpoint("eu-west-2")]);
+		await config?.fetch?.("https://bedrock-mantle.eu-west-2.api.aws/v1/models", { method: "GET" });
 	});
-	if (authenticated) {
-		expect(requests[0]?.headers.get("authorization")).toBe("Bearer test-token");
-		expect(requests[0]?.body).toBeUndefined();
-	}
+	expect(requests[0]?.headers.get("authorization")).toContain(authorization);
+	expect(requests[0]?.body).toBeUndefined();
+});
+
+test("does not enable discovery without AWS credentials", async () => {
+	await using dir = await TempDir.create("bedrock-mantle-no-credentials-");
+	await withAws(
+		{ AWS_CONFIG_FILE: dir.join("config"), AWS_SHARED_CREDENTIALS_FILE: dir.join("credentials") },
+		async () => {
+			const config = getProviderDefinition(provider)?.prepareModelDiscovery?.({});
+			expect(config?.authenticated).toBeFalse();
+			expect(config?.baseUrl).toBeUndefined();
+		},
+	);
+});
+
+test("signs discovery GETs for each US host without authenticating the reference fetch", async () => {
+	const { fetch, requests } = captureRequests(rejected);
+	await withAws({ ...sigV4, AWS_REGION: "us-west-2" }, async () => {
+		const config = getProviderDefinition(provider)?.prepareModelDiscovery?.({ fetch });
+		expect(config?.authenticated).toBeTrue();
+		expect(config?.discoveryBaseUrls).toEqual([endpoint("us-west-2"), endpoint("us-east-1")]);
+		expect(config?.catalogFetch).toBe(fetch);
+		for (const region of ["us-west-2", "us-east-1"]) {
+			await config?.fetch?.(`https://bedrock-mantle.${region}.api.aws/v1/models`, { method: "GET" });
+			const headers = requests.at(-1)?.headers;
+			expect(headers?.get("authorization")).toContain(`/${region}/bedrock-mantle/aws4_request`);
+			expect(headers?.has("content-type")).toBeFalse();
+		}
+	});
+});
+
+test("deduplicates ordered regional overrides unless a concrete endpoint is configured", async () => {
+	await withAws({ ...sigV4, AWS_BEDROCK_MANTLE_REGIONS: "us-east-1, us-east-2, ,us-east-1" }, async () => {
+		const prepare = getProviderDefinition(provider)?.prepareModelDiscovery;
+		expect(prepare?.({ baseUrl: model.baseUrl }).discoveryBaseUrls).toEqual([endpoint("us-east-1"), endpoint("us-east-2")]);
+		const pinned = endpoint("eu-west-2");
+		expect(prepare?.({ baseUrl: pinned }).discoveryBaseUrls).toEqual([pinned]);
+	});
+});
+
+test("separates discovery scopes by AWS credential source", async () => {
+	await withAws({ ...sigV4, AWS_PROFILE: "first" }, async () => {
+		const prepare = getProviderDefinition(provider)?.prepareModelDiscovery;
+		const first = prepare?.({}).cacheScope;
+		Bun.env.AWS_PROFILE = "second";
+		const second = prepare?.({}).cacheScope;
+		expect(second).not.toBe(first);
+		Bun.env.AWS_ACCESS_KEY_ID = "AKIASECOND";
+		expect(prepare?.({}).cacheScope).not.toBe(second);
+		const tokenScope = prepare?.({ apiKey: "first-token" }).cacheScope;
+		expect(tokenScope).not.toContain("first-token");
+		expect(prepare?.({ apiKey: "second-token" }).cacheScope).not.toBe(tokenScope);
+	});
+});
+
+test("signs a pinned regional model for its host rather than the ambient region", async () => {
+	const { fetch, requests } = captureRequests(rejected);
+	const pinned = { ...model, baseUrl: endpoint("us-east-1") };
+	await withAws({ ...sigV4, AWS_REGION: "us-west-2" }, async () => {
+		await stream(pinned, context, { fetch, maxTokens: 16 }).result();
+	});
+	expect(requests[0]?.url).toStartWith(`${pinned.baseUrl}/responses`);
+	expect(requests[0]?.headers.get("authorization")).toContain("/us-east-1/bedrock-mantle/aws4_request");
 });
 
 test("SigV4-signs with the standard AWS credential chain and its session token", async () => {

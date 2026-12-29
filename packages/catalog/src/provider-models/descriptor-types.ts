@@ -6,6 +6,10 @@ import type { Api, FetchImpl } from "../types";
 export type ModelManagerConfig = {
 	apiKey?: string;
 	baseUrl?: string;
+	/** Ordered concrete endpoints to query, most preferred first. */
+	discoveryBaseUrls?: readonly string[];
+	/** Credential scope for providers that authenticate outside `apiKey`. */
+	cacheScope?: string;
 	fetch?: FetchImpl;
 	/** Fetch for the shared models.dev catalog; defaults to `fetch`. */
 	catalogFetch?: FetchImpl;

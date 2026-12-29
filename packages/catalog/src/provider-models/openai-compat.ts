@@ -3431,64 +3431,117 @@ function museSparkLineageSpec(id: string): ModelSpec<"openai-responses"> | undef
 	return { ...lineage, id, name: contributor ? `Muse Spark ${revision} (C)` : `Muse Spark ${revision}` };
 }
 
-const BEDROCK_MANTLE_APIS = ["anthropic-messages", "openai-completions", "openai-responses"] as const;
-/** Mantle's endpoint per wire; `api-routes` in `runtime/behavior.kdl` picks each model's wire. */
-const BEDROCK_MANTLE_BASE_URLS: Record<(typeof BEDROCK_MANTLE_APIS)[number], string> = {
-	"anthropic-messages": "https://bedrock-mantle.{region}.api.aws/anthropic",
-	"openai-completions": "https://bedrock-mantle.{region}.api.aws/v1",
-	"openai-responses": "https://bedrock-mantle.{region}.api.aws/openai/v1",
-};
+const BEDROCK_MANTLE_BASE_URL = "https://bedrock-mantle.{region}.api.aws/openai/v1";
+const BEDROCK_MANTLE_APIS = ["anthropic-messages", "openai-responses"] as const;
+const BEDROCK_MANTLE_SNAPSHOT = /-\d{4}-\d{2}-\d{2}$/;
 const BEDROCK_MANTLE_MODEL_BY_ID = new Map(
 	seedModels<"openai-responses">("bedrock-mantle").map(model => [model.id, model]),
 );
 
-/**
- * Mantle `/v1/models` rows carry only ids. Mantle is a second front door to
- * Bedrock's own models and rates, so an id without a Mantle seed borrows the
- * intrinsic facts (name, modalities, limits, price) of the same foundation
- * model's Bedrock Runtime row; wire policy (thinking, caching) re-derives for
- * the Mantle route. Ids Bedrock Runtime does not list stay unpriced, not free.
- */
-function mapBedrockMantleModel(entry: OpenAICompatibleModelRecord, defaults: ModelSpec<Api>): ModelSpec<Api> | null {
-	// The roster also lists models the account cannot invoke (`status: "unavailable"`).
-	if (entry.status !== undefined && entry.status !== "available") return null;
-	const api = routedApi("bedrock-mantle", defaults.id, BEDROCK_MANTLE_APIS);
-	if (!api) return null;
-	const routed: ModelSpec<Api> = { ...defaults, api, baseUrl: BEDROCK_MANTLE_BASE_URLS[api] };
-	const seed = BEDROCK_MANTLE_MODEL_BY_ID.get(defaults.id);
-	if (seed) return mapWithBundledReference(entry, routed, seed);
-	const runtime = bedrockRuntimeReference(defaults.id);
-	if (!runtime) return { ...routed, pricingStatus: "unknown" };
+// Unlike Converse, Mantle needs the original foundation ids (including
+// Mantle-only GPTs), not geo profile ids or Converse's exclusions.
+const MANTLE_REFERENCE_DESCRIPTOR: ModelsDevProviderDescriptor = {
+	modelsDevKey: "amazon-bedrock",
+	providerId: "bedrock-mantle",
+	api: "openai-responses",
+	baseUrl: BEDROCK_MANTLE_BASE_URL,
+	filterModel: (_id, row) => typeof row.cost?.input === "number" || typeof row.cost?.output === "number",
+};
+
+async function mantleReferences(config: ModelManagerConfig, signal?: AbortSignal) {
+	// A caller supplying only a signed fetch must never use it for catalog metadata.
+	const rows =
+		config.catalogFetch || !config.fetch
+			? await loadModelsDevModels(
+					[MANTLE_REFERENCE_DESCRIPTOR, ...MODELS_DEV_PROVIDER_DESCRIPTORS],
+					config.catalogFetch,
+					signal,
+				)
+			: [];
+	const bedrock = new Map<string, ModelSpec>();
+	for (const row of rows) {
+		if (row.provider === "bedrock-mantle") bedrock.set(row.id, row);
+	}
+	const bare = createModelsDevReferenceMap<Api>(rows);
+	return (id: string) => {
+		const undated = id.replace(BEDROCK_MANTLE_SNAPSHOT, "");
+		const prefixLength = id.indexOf(".") + 1;
+		return (
+			bedrock.get(id) ??
+			BEDROCK_MANTLE_MODEL_BY_ID.get(id) ??
+			(undated !== id ? (bedrock.get(undated) ?? BEDROCK_MANTLE_MODEL_BY_ID.get(undated)) : undefined) ??
+			bare.get(id.slice(prefixLength)) ??
+			(undated !== id ? bare.get(undated.slice(prefixLength)) : undefined) ??
+			bedrockRuntimeReference(id) ??
+			(undated !== id ? bedrockRuntimeReference(undated) : undefined)
+		);
+	};
+}
+
+/** Borrow intrinsic facts only; provider headers and wire policy do not carry over to Mantle. */
+function hydrateMantleModel(model: ModelSpec, runtime: ModelSpec | Model<Api> | undefined): ModelSpec {
+	if (!runtime) return { ...model, pricingStatus: "unknown" };
+	const dated = BEDROCK_MANTLE_SNAPSHOT.test(model.id) && !BEDROCK_MANTLE_SNAPSHOT.test(runtime.id);
+	const name = bedrockFoundationName(runtime.name);
 	return {
-		...routed,
-		name: bedrockFoundationName(runtime.name),
+		...BEDROCK_MANTLE_MODEL_BY_ID.get(model.id.replace(BEDROCK_MANTLE_SNAPSHOT, "")),
+		...model,
+		name: dated ? `${name} (${model.id.slice(-10)})` : name,
 		reasoning: runtime.reasoning,
 		input: runtime.input,
 		cost: runtime.cost,
+		pricingStatus: runtime.pricingStatus,
 		contextWindow: runtime.contextWindow,
 		maxTokens: runtime.maxTokens,
 	};
 }
 
+function fetchMantleRegion(endpoint: string, fetch: FetchImpl | undefined, signal?: AbortSignal) {
+	const origin = endpoint.replace(/\/+$/, "").replace(/\/(?:openai\/v1|anthropic|v1)$/, "");
+	return fetchOpenAICompatibleModels<Api>({
+		api: "openai-completions",
+		provider: "bedrock-mantle",
+		baseUrl: `${origin}/v1`,
+		fetch,
+		signal,
+		mapModel: (entry, defaults) => {
+			if (entry.status !== undefined && entry.status !== "available") return null;
+			if (isExcludedModel("bedrock-mantle", defaults.id)) return null;
+			const api = routedApi("bedrock-mantle", defaults.id, BEDROCK_MANTLE_APIS);
+			if (!api) return null;
+			const path = api === "anthropic-messages" ? "/anthropic" : "/openai/v1";
+			return { ...defaults, api, baseUrl: origin + path };
+		},
+	});
+}
+
 export function bedrockMantleModelManagerOptions(config: ModelManagerConfig = {}): ModelManagerOptions<Api> {
-	const discoveryBaseUrl = (config.baseUrl ?? BEDROCK_MANTLE_BASE_URLS["openai-responses"]).replace(
-		/\/openai\/v1\/?$/,
-		"/v1",
-	);
+	const endpoints = config.discoveryBaseUrls?.length
+		? config.discoveryBaseUrls
+		: [config.baseUrl ?? BEDROCK_MANTLE_BASE_URL];
 	return {
 		providerId: "bedrock-mantle",
+		cacheProviderId: resolveModelCacheProviderId("bedrock-mantle", config),
 		staticModels: seedModels<"openai-responses">("bedrock-mantle"),
-		// The bearer-scoped listing names only the account's enabled models.
+		// A successful listing names only the account's enabled models, even if empty.
 		dynamicModelsAuthoritative: true,
 		...(config.authenticated && {
-			fetchDynamicModels: () =>
-				fetchOpenAICompatibleModels<Api>({
-					api: "openai-completions",
-					provider: "bedrock-mantle",
-					baseUrl: discoveryBaseUrl,
-					fetch: config.fetch,
-					mapModel: mapBedrockMantleModel,
-				}),
+			fetchDynamicModels: async (signal?: AbortSignal) => {
+				const [referenceFor, listings] = await Promise.all([
+					mantleReferences(config, signal),
+					Promise.all(endpoints.map(endpoint => fetchMantleRegion(endpoint, config.fetch, signal))),
+				]);
+				if (listings.every(rows => rows === null)) return null;
+				// Promise.all preserves endpoint preference regardless of response order.
+				const models = new Map<string, ModelSpec>();
+				for (const rows of listings) {
+					if (!rows) continue;
+					for (const row of rows) {
+						if (!models.has(row.id)) models.set(row.id, hydrateMantleModel(row, referenceFor(row.id)));
+					}
+				}
+				return Array.from(models.values());
+			},
 		}),
 	};
 }
