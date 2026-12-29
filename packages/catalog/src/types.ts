@@ -796,6 +796,8 @@ export interface AnthropicCompat {
 	supportsEagerToolInputStreaming?: boolean;
 	/** Whether long prompt-cache retention (`ttl: "1h"`) is supported. Default: true for canonical Anthropic API. */
 	supportsLongCacheRetention?: boolean;
+	/** Whether blocks may carry `cache_control` prompt-cache breakpoints. Default: true. */
+	supportsPromptCacheControl?: boolean;
 	/**
 	 * Whether mid-conversation `role: "system"` messages are accepted in the
 	 * `messages` array. When unset, auto-detected from model and deployment policy.
@@ -1403,6 +1405,8 @@ export interface ResolvedOpenAIResponsesCompat extends ResolvedOpenAISharedCompa
 	officialEndpoint: boolean;
 	/** Run Harmony-protocol leak detection/mitigation on streamed output. */
 	harmonyLeakMitigation: boolean;
+	/** Omit top-level `prompt_cache_key` for proxies that reject it. Rule-owned; undefined behaves as false. */
+	omitPromptCacheKey?: boolean;
 	/** Responses-surface prompt-cache marker dialect (OpenRouter-Anthropic `cache_control`). */
 	cacheControlFormat?: OpenAICompat["cacheControlFormat"];
 }
@@ -1424,6 +1428,7 @@ export type ResolvedAnthropicCompat = Required<
 		| "toolRedefinition"
 		| "stripThinkingHistory"
 		| "fastMode"
+		| "supportsPromptCacheControl"
 		| "additiveSessionHeader"
 		| "maxImageDimension"
 		| "maxImagePayloadBytes"
@@ -1438,6 +1443,8 @@ export type ResolvedAnthropicCompat = Required<
 	stripThinkingHistory?: AnthropicCompat["stripThinkingHistory"];
 	/** Fast-mode SKU; undefined behaves as false. */
 	fastMode?: AnthropicCompat["fastMode"];
+	/** Block-level `cache_control` breakpoints; undefined behaves as true. */
+	supportsPromptCacheControl?: AnthropicCompat["supportsPromptCacheControl"];
 	/** Additive host session header; undefined sends none. */
 	additiveSessionHeader?: AnthropicCompat["additiveSessionHeader"];
 	/** Opt-out when an Anthropic endpoint ignores `tool_choice: { type: "none" }`; undefined honors `none`. */
@@ -1535,6 +1542,8 @@ export interface GoogleCompat {
 	 * `thoughtSignature` as bytes and reject the raw literal.
 	 */
 	base64SkipThoughtSignature?: boolean;
+	/** Send the Gemini API key as `Authorization: Bearer` instead of `x-goog-api-key`. Default: false. */
+	bearerAuth?: boolean;
 	/** Whether multimodal (non-text) functionResponse parts are accepted (Gemini 3+). */
 	multimodalFunctionResponse?: boolean;
 	/**
@@ -1577,6 +1586,7 @@ export type ResolvedGoogleCompat = Required<
 		| "supportsSamplingParams"
 		| "samplingParameters"
 		| "base64SkipThoughtSignature"
+		| "bearerAuth"
 		| "streamFunctionCallArguments"
 		| "maxImageDimension"
 		| "maxImagePayloadBytes"
@@ -1587,6 +1597,7 @@ export type ResolvedGoogleCompat = Required<
 	supportsSamplingParams?: boolean;
 	samplingParameters?: readonly SamplingParameterName[];
 	base64SkipThoughtSignature?: boolean;
+	bearerAuth?: boolean;
 	streamFunctionCallArguments?: boolean;
 	maxImageDimension?: number;
 	maxImagePayloadBytes?: number;

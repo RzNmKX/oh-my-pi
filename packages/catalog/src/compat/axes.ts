@@ -189,6 +189,7 @@ export const AXES: Readonly<Record<string, AxisDef>> = {
 	"supports-penalty-and-stop-params": wire("supportsPenaltyAndStopParams", OAI),
 	"supports-prompt-cache-breakpoints": wire("supportsPromptCacheBreakpoints", OAI),
 	"supports-prompt-cache-key": wire("supportsPromptCacheKey", ["openai"]),
+	"omit-prompt-cache-key": wire("omitPromptCacheKey", ["openai-responses"]),
 	"supports-reasoning-effort": wire("supportsReasoningEffort", OAI),
 	"supports-reasoning-params": wire("supportsReasoningParams", OAI),
 	"supports-reasoning-summary": wire("supportsReasoningSummary", ["openai-responses", "bedrock"]),
@@ -270,6 +271,7 @@ export const AXES: Readonly<Record<string, AxisDef>> = {
 	"supports-mid-conversation-tool-changes": wire("supportsMidConversationToolChanges", ["anthropic"]),
 	"tool-redefinition": wire("toolRedefinition", ["anthropic", "openai-responses"], "scalar", ["any", "added"]),
 	"supports-per-message-effort": wire("supportsPerMessageEffort", ["anthropic"]),
+	"supports-prompt-cache-control": wire("supportsPromptCacheControl", ["anthropic"]),
 	"supports-thinking-display-updates": wire("supportsThinkingDisplayUpdates", ["anthropic"]),
 	"supports-thinking-display-titles": wire("supportsThinkingDisplayTitles", ["anthropic"]),
 	"sends-thinking-heartbeat": wire("sendsThinkingHeartbeat", ["anthropic"]),
@@ -292,6 +294,7 @@ export const AXES: Readonly<Record<string, AxisDef>> = {
 	"trust-explicit-thinking-only": wire("trustExplicitThinkingOnly", [...OAI, "devin"]),
 
 	// ── wire: google APIs ──
+	"bearer-auth": wire("bearerAuth", ["google"]),
 	"multimodal-function-response": wire("multimodalFunctionResponse", ["google"]),
 	"requires-skip-thought-signature": wire("requiresSkipThoughtSignature", ["google"]),
 	"requires-skip-thought-signature-on-first-function-call": wire("requiresSkipThoughtSignatureOnFirstFunctionCall", [

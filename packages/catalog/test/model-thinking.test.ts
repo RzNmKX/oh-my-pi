@@ -200,6 +200,30 @@ describe("derived thinking metadata", () => {
 	for (const [model, expected] of rows) it(label(model), () => expect(model.thinking).toEqual(expected));
 });
 
+describe("Palantir Foundry thinking", () => {
+	const foundryClaude = (id: string) => claude(id, "palantir-foundry").thinking;
+
+	it("caps GPT-5.x at xhigh but exposes max for GPT-6 Astra", () => {
+		for (const id of ["gpt-5.1-codex-mini", "gpt-5.6-sol"]) {
+			const model = mk(id, "openai-responses", "palantir-foundry");
+			expect(model.thinking?.efforts).toEqual(efforts("low medium high xhigh"));
+		}
+		const astra = mk("gpt-6-astra", "openai-responses", "palantir-foundry");
+		expect(astra.thinking?.efforts).toEqual(efforts(LOW_TO_MAX));
+	});
+
+	it("gives dotted Claude ids the first-party modes and effort ladders", () => {
+		expect(foundryClaude("claude-haiku-4.5")?.mode).toBe("budget");
+		expect(foundryClaude("claude-sonnet-4.5")?.mode).toBe("budget");
+		expect(foundryClaude("claude-opus-4.5")?.mode).toBe("anthropic-budget-effort");
+		expect(foundryClaude("claude-opus-4.6")).toMatchObject(th("anthropic-adaptive", "low medium high max"));
+		expect(foundryClaude("claude-sonnet-4.6")).toMatchObject(th("anthropic-adaptive", "low medium high"));
+		for (const id of ["claude-opus-4.8", "claude-opus-5", "claude-sonnet-5", "claude-haiku-5.5", "claude-opus-5.5"]) {
+			expect(foundryClaude(id)).toMatchObject(th("anthropic-adaptive", LOW_TO_MAX));
+		}
+	});
+});
+
 describe("effort ladder and wire map", () => {
 	type Row = [Model<Api>, string, Record<string, string>?];
 	const each = (

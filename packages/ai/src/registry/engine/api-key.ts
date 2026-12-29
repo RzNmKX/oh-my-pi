@@ -9,6 +9,7 @@ import {
 	validateAnthropicCompatibleApiKey,
 	validateApiKeyAgainstModelsEndpoint,
 	validateOpenAICompatibleApiKey,
+	validateOpenAIResponsesApiKey,
 	validateSystemOneApiKey,
 } from "../api-key-validation";
 import type { OAuthController } from "../oauth/types";
@@ -37,6 +38,16 @@ async function runValidation(
 			return;
 		case "anthropic-messages":
 			await validateAnthropicCompatibleApiKey({
+				provider,
+				apiKey,
+				baseUrl: validate.baseUrl,
+				model: validate.model,
+				signal: options.signal,
+				fetch: options.fetch,
+			});
+			return;
+		case "responses":
+			await validateOpenAIResponsesApiKey({
 				provider,
 				apiKey,
 				baseUrl: validate.baseUrl,

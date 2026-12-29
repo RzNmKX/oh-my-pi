@@ -24,6 +24,7 @@ import {
 	type OpenAICompatibleModelRecord,
 	withOpenAICompatibleDiscoveryTimeout,
 } from "../discovery/openai-compatible";
+import { fetchPalantirFoundryModels, PALANTIR_FOUNDRY_BASE_URL } from "../discovery/palantir-foundry";
 import { Effort, STANDARD_EFFORTS, type StandardEffort } from "../effort";
 import { FIREWORKS_FAST_SUFFIX, toFireworksPublicModelId } from "../fireworks-model-id";
 import { getBundledModelReferenceIndex } from "../identity/bundled";
@@ -3533,6 +3534,32 @@ export function museCodeModelManagerOptions(config?: ProviderConfig): ModelManag
 			baseUrl: config?.baseUrl ?? META_MODEL_API_BASE_URL,
 		}),
 	});
+}
+
+export type PalantirFoundryModelManagerConfig = ProviderConfig;
+
+/** Agent Studio supplies the authoritative roster; each model carries its native proxy route. */
+export function palantirFoundryModelManagerOptions(
+	config?: PalantirFoundryModelManagerConfig,
+): ModelManagerOptions<Api> {
+	const apiKey = config?.apiKey;
+	const baseUrl = config?.baseUrl ?? PALANTIR_FOUNDRY_BASE_URL;
+	return {
+		providerId: "palantir-foundry",
+		cacheProviderId: resolveModelCacheProviderId("palantir-foundry"),
+		dynamicModelsAuthoritative: true,
+		...(apiKey && {
+			fetchDynamicModels: async () => {
+				const references = await loadModelsDevReferences<Api>(catalogFetchOf(config));
+				return fetchPalantirFoundryModels({
+					apiKey,
+					baseUrl,
+					fetch: config?.fetch,
+					resolveReference: id => references.get(id) ?? references.get(id.replaceAll(".", "-")),
+				});
+			},
+		}),
+	};
 }
 
 /** Official Kimi K3 pricing (platform.kimi.ai/docs/pricing/chat-k3.md); K3 has no bundled reference (#5756). */

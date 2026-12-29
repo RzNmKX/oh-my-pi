@@ -2017,7 +2017,7 @@ export function buildParams(
 	}
 
 	const cacheRetention = resolveCacheRetention(options?.cacheRetention);
-	const promptCacheKey = getOpenAIRequestPromptCacheKey(model, options);
+	const promptCacheKey = model.compat.omitPromptCacheKey ? undefined : getOpenAIRequestPromptCacheKey(model, options);
 	const modelId = applyWireModelIdTransform(
 		model.requestModelId ?? model.id,
 		model.compat.wireModelIdMode,

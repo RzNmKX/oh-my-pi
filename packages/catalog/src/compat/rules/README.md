@@ -480,6 +480,8 @@ Login kinds:
 - `login "device-code" { client-id …; base-url "…"; scopes …; headers-hook "…"; device url="{base}/…" body="form" { params {…} headers {…} }; token url="…" url-hook="…"; response user-code= device-code= verification-uri= verification-uri-complete= interval= expires-in=; instructions "Enter code: {user_code}"; credential {…}; userinfo …; after-exchange hook=… }`.
 - `login "custom" hook="name"` — the whole flow is a named `@oh-my-pi/pi-ai` hook (`src/registry/hooks/custom.ts`).
 
+For API-key gateways without a models endpoint, `validate "responses" base-url= model=` probes `POST {base-url}/responses` with the named model. It accepts the same `label`, `optional`, and `trust-forbidden` properties as `validate "anthropic-messages"`. See [Palantir Foundry](auth/palantir-foundry.kdl).
+
 Hook names are validated against the hook tables in `@oh-my-pi/pi-ai/src/registry/hooks` by that package's `auth-hooks-registry` test. Values marked `encoding="base64"` are public OAuth client ids stored obfuscated to keep secret scanners quiet; they are decoded at runtime.
 
 ## Provider catalog grammar

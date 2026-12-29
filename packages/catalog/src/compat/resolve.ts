@@ -827,6 +827,7 @@ function resolveOpenAIResponsesPolicy(
 		// under it such as `/codex` and `/codex/responses`, which its requests resolve to the same endpoint.
 		officialEndpoint: endpoint.official || (api === "openai-codex-responses" && isOfficialCodexApiUrl(baseUrl)),
 		harmonyLeakMitigation: false,
+		omitPromptCacheKey: undefined,
 		rejectRootObjectUnion: false,
 		retryWithoutStrictOnGrammarError: false,
 		cacheControlFormat: isOpenRouter && isAnthropicModel ? "anthropic" : undefined,
@@ -900,6 +901,7 @@ function pickResponsesOnly(compat: ResolvedOpenAIResponsesCompat): ResponsesOnly
 		toolRedefinition: compat.toolRedefinition,
 		officialEndpoint: compat.officialEndpoint,
 		harmonyLeakMitigation: compat.harmonyLeakMitigation,
+		omitPromptCacheKey: compat.omitPromptCacheKey,
 		cacheControlFormat: compat.cacheControlFormat,
 		requiresReasoningOffJuiceInstruction: compat.requiresReasoningOffJuiceInstruction,
 		supportsReasoningSummary: compat.supportsReasoningSummary,
@@ -968,6 +970,7 @@ function resolveAnthropicPolicy(
 		fastMode: undefined,
 		additiveSessionHeader: undefined,
 		disabledThinking: undefined,
+		supportsPromptCacheControl: undefined,
 		toolRedefinition: undefined,
 		supportsNoneToolChoice: undefined,
 		streamIdleTimeoutMs: spec.compat?.streamIdleTimeoutMs,
@@ -1057,6 +1060,7 @@ function resolveGooglePolicy(
 		maxImagePayloadBytes: undefined,
 		// Unset keeps the bundled catalog rows byte-identical; the key must exist for `compat` overrides to apply.
 		base64SkipThoughtSignature: undefined,
+		bearerAuth: undefined,
 		streamIdleTimeoutMs: undefined,
 		streamFunctionCallArguments: undefined,
 		supportsSamplingParams: undefined,

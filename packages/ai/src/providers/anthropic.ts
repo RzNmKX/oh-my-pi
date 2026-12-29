@@ -1654,7 +1654,8 @@ const streamAnthropicOnce = (
 			let droppedAllThinkingForSignature = providerSessionState?.thinkingReplayDisabled ?? false;
 			// Seeded from the session so a `cache_control` rejection learned earlier
 			// decides where this turn's ladder starts.
-			let dropCacheControl = providerSessionState?.cacheControlUnsupported ?? false;
+			let dropCacheControl =
+				(providerSessionState?.cacheControlUnsupported ?? false) || model.compat.supportsPromptCacheControl === false;
 			let dropCacheControlOptions = providerSessionState?.cacheControlOptionsUnsupported ?? false;
 			// The session latch is written only once a replay carried the turn, so a
 			// misparsed 400 costs one retry, not a session without prompt caching.
