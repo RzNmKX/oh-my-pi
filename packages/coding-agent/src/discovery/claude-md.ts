@@ -18,7 +18,10 @@ const DISPLAY_NAME = "CLAUDE.md";
  * (see {@link loadStandaloneContextFiles}).
  */
 export async function loadClaudeMd(ctx: LoadContext): Promise<LoadResult<ContextFile>> {
-	return loadStandaloneContextFiles(ctx, PROVIDER_ID, "CLAUDE.md");
+	const result = await loadStandaloneContextFiles(ctx, PROVIDER_ID, "CLAUDE.md");
+	// Keep standalone instructions alongside AGENTS.md and .claude/CLAUDE.md.
+	for (const file of result.items) file.additive = true;
+	return result;
 }
 
 registerProvider(contextFileCapability.id, {

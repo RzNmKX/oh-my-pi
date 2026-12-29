@@ -62,10 +62,9 @@ describe("claude-md final registration and precedence", () => {
 	test.each([
 		// Standalone CLAUDE.md files register through the context-file capability.
 		[{ "CLAUDE.md": "root context", "src/CLAUDE.md": "cwd context" }, fromClaudeMd, ["src/CLAUDE.md", "CLAUDE.md"]],
-		// .claude/CLAUDE.md shadows standalone CLAUDE.md at the same depth.
-		[{ "src/.claude/CLAUDE.md": "a", "src/CLAUDE.md": "b" }, atProjectDepth(0), ["src/.claude/CLAUDE.md"]],
-		// Standalone AGENTS.md wins the depth tie against standalone CLAUDE.md.
-		[{ "CLAUDE.md": "claude context", "AGENTS.md": "agents context" }, atProjectDepth(1), ["AGENTS.md"]],
+		// Standalone instructions load alongside either convention at the same depth.
+		[{ "src/.claude/CLAUDE.md": "a", "src/CLAUDE.md": "b" }, atProjectDepth(0), ["src/.claude/CLAUDE.md", "src/CLAUDE.md"]],
+		[{ "CLAUDE.md": "claude context", "AGENTS.md": "agents context" }, atProjectDepth(1), ["AGENTS.md", "CLAUDE.md"]],
 		// Empty standalone files do not claim a depth scope.
 		[{ "AGENTS.md": "", "CLAUDE.md": "claude context" }, atProjectDepth(1), ["CLAUDE.md"]],
 	])("files %p", async (files, select, expected) => {
