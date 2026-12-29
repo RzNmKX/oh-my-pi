@@ -410,6 +410,19 @@ describe("processResponsesStream: reasoning summary recovery", () => {
 		expect(emitted.find(e => e.type === "thinking_end")?.content).toBe("Let's check");
 	});
 
+	test("retains streamed reasoning when a proxy finishes with a null summary part", async () => {
+		const summary = { output_index: 0, item_id: "rs_proxy", summary_index: 0 };
+		const { output, emitted } = await run([
+			added(reasoning("rs_proxy"), 0),
+			ev("reasoning_summary_part.added", summary),
+			ev("reasoning_summary_text.delta", { ...summary, delta: "Inspecting contract" }),
+			itemDone({ ...reasoning("rs_proxy"), summary: [null] }, 0),
+			completed(),
+		]);
+		expect(output.content).toEqual([thinkingBlock("Inspecting contract")]);
+		expect(emitted.find(e => e.type === "thinking_end")?.content).toBe("Inspecting contract");
+	});
+
 	test.each([
 		{
 			name: "payloadless summary parts and omitted indices across active sections",
