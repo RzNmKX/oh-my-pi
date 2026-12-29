@@ -62,7 +62,8 @@ describe("eval argument validation", () => {
 			args: { language: "python", code: 'import time\ntime.sleep(60)\nprint("WAIT_COMPLETE")', timeout: 120 },
 			field: '"py"',
 		},
-		{ args: { cells: [{ language: "py", code: "print(1)" }], timeout: 120 }, field: "code" },
+		{ args: { cells: [{ language: "py", code: "print(1)" }], timeout: 120 }, field: "language" },
+		{ args: { language: "py", cells: [{ language: "py", code: "print(1)" }], timeout: 120 }, field: "code" },
 	])("reports a malformed Cursor call as an input error naming $field", async ({ args, field }) => {
 		const result = await cursorEval(args);
 		expect(result.isError).toBe(true);

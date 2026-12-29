@@ -46,6 +46,13 @@ interface EvalCellArg {
 
 /** Eval call args. */
 export interface EvalArgs extends EvalCellArg {
+	/** Stored Python cell action; `run`/`edit`/`replay`/`drop`/`list` send no source. */
+	readonly action?: "execute" | "run" | "edit" | "replay" | "drop" | "list";
+	readonly cell?: number;
+	readonly edits?: ReadonlyArray<{ old?: string; new?: string }>;
+	readonly from?: number;
+	readonly through?: number;
+	readonly reset?: boolean;
 	readonly cells?: readonly EvalCellArg[];
 	readonly __partialJson?: string;
 }
@@ -81,6 +88,7 @@ export interface EvalTerm {
 	readonly look: "eval";
 	readonly phase: "call" | "cells" | "output";
 	readonly cells: readonly EvalTermCell[];
+	readonly actionLabel?: string;
 	/** The viewport context's expansion (over the block's), results only. */
 	readonly cellsExpanded?: boolean;
 	/** Collapsed output rows of a cell. */
@@ -130,9 +138,41 @@ export function highlightLanguage(language: EvalLanguage | undefined): "python" 
 	return language === "js" ? "javascript" : "python";
 }
 
+/** A stored cell index the call sets; strict providers send `0` for an unset one. */
+function setCellIndex(value: number | undefined): number | undefined {
+	return value !== undefined && Number.isInteger(value) && value >= 1 ? value : undefined;
+}
+
+/** Label for a source-free stored Python cell action; `undefined` for a new cell. */
+function formatStoredCellAction(args: EvalArgs | undefined): string | undefined {
+	const range = `${setCellIndex(args?.from) ?? 1}-${setCellIndex(args?.through) ?? "latest"}`;
+	switch (args?.action) {
+		case "run":
+			return `Rerun Python cell ${setCellIndex(args.cell) ?? "?"}`;
+		case "edit": {
+			const count = args.edits?.length;
+			const replacements = count === undefined ? "" : ` (${count} replacement${count === 1 ? "" : "s"})`;
+			return `Edit and rerun Python cell ${setCellIndex(args.cell) ?? "?"}${replacements}`;
+		}
+		case "replay":
+			return `Replay Python cells ${range}${args.reset ? " after reset" : ""}`;
+		case "drop":
+			return `Drop Python cell ${setCellIndex(args.cell) ?? "?"}`;
+		case "list": {
+			const cell = setCellIndex(args.cell);
+			if (cell !== undefined) return `List stored Python cell ${cell}`;
+			return setCellIndex(args.from) === undefined && setCellIndex(args.through) === undefined
+				? "List stored Python cells"
+				: `List stored Python cells ${range}`;
+		}
+		default:
+			return undefined;
+	}
+}
+
 /** The call's cells, source reflowed for display. */
 function argCells(args: EvalArgs | undefined): EvalTermCell[] {
-	if (!args) return [];
+	if (!args || (args.action && args.action !== "execute")) return [];
 	const raw = Array.isArray(args.cells) ? args.cells : typeof args.code === "string" ? [args] : [];
 	const out: EvalTermCell[] = [];
 	for (const cell of raw) {
@@ -465,6 +505,7 @@ function evalHead(
 
 function callView(args: EvalArgs, state: ToolViewState): ToolView {
 	const cells = argCells(args);
+	const actionLabel = formatStoredCellAction(args);
 	const startFoot: RunFootProps | undefined = state.executionStarted
 		? {
 				state: state.cancelled ? "cancelled" : "running",
@@ -473,7 +514,7 @@ function callView(args: EvalArgs, state: ToolViewState): ToolView {
 		: undefined;
 	return {
 		head: evalHead(
-			cells[0]?.title,
+			cells[0]?.title ?? actionLabel,
 			cells.map(cell => cell.language),
 			cells.length,
 		),
@@ -485,7 +526,7 @@ function callView(args: EvalArgs, state: ToolViewState): ToolView {
 			/>
 		)),
 		preview: "children",
-		term: { look: "eval", phase: "call", cells } satisfies EvalTerm,
+		term: { look: "eval", phase: "call", cells, actionLabel } satisfies EvalTerm,
 	};
 }
 
@@ -577,7 +618,13 @@ function resultView(result: ToolResult<EvalToolDetails>, state: ToolViewState, a
 			};
 		});
 		return {
-			head: evalHead(cellResults[0]!.title, languages, cellResults.length, details, frozen),
+			head: evalHead(
+				cellResults[0]!.title ?? formatStoredCellAction(args),
+				languages,
+				cellResults.length,
+				details,
+				frozen,
+			),
 			body: previews ? [...boxes, ...previews] : boxes,
 			preview: "children",
 			term: {
@@ -611,7 +658,7 @@ function resultView(result: ToolResult<EvalToolDetails>, state: ToolViewState, a
 			: [{ language: languages[0] ?? "python", code: "", ...last }];
 	return {
 		head: evalHead(
-			calls[0]?.title,
+			calls[0]?.title ?? formatStoredCellAction(args),
 			calls.length > 0 ? calls.map(cell => cell.language) : languages,
 			calls.length,
 			details,

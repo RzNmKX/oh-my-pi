@@ -1,6 +1,6 @@
-import { type } from "@oh-my-pi/omptype";
+import { type Type, type } from "@oh-my-pi/omptype";
 import type { AgentTool, AgentToolContext, AgentToolResult, AgentToolUpdateCallback } from "@oh-my-pi/pi-agent-core";
-import type { ImageContent } from "@oh-my-pi/pi-ai";
+import type { ImageContent, ToolExample } from "@oh-my-pi/pi-ai";
 import { formatBackgroundNotice, formatExitCodeNotice, formatTimeoutClampNotice } from "./details/bash";
 import { replaceTabs, truncateToWidth } from "../utils/text-width";
 import { earlierCalls, OBSERVED_BY } from "./earlier-calls";
@@ -22,6 +22,11 @@ import {
 } from "../eval/preludes";
 import { type PreparedEvalSource, prepareEvalSource } from "../eval/input";
 import type { BackendProbeOptions } from "../eval/probe";
+import {
+	getPythonCellStore,
+	type PythonCellSnapshot,
+	type PythonCellStore,
+} from "../eval/py/cell-store";
 import { defaultEvalSessionId } from "../eval/session-id";
 import {
 	type EvalCellResult,
@@ -94,12 +99,14 @@ function describeLanguageField(langs: readonly EvalLanguageToken[]): string {
 	return langs.map(lang => EVAL_LANGUAGES[lang].runtime).join("; ");
 }
 
-const evalCellCommonFields = {
-	code: type("string").describe("Code or standalone % command."),
-	"title?": type("string"),
-	"timeout?": evalTimeoutSchema(),
-	"reset?": type("boolean").describe("Wipe only this kernel."),
-};
+const EVAL_ACTION_ORDER = ["execute", "run", "edit", "replay", "drop", "list"] as const;
+type EvalAction = (typeof EVAL_ACTION_ORDER)[number];
+
+const evalCellIndex = type("number.integer").describe("Stable 1-based Python cell index.");
+const evalCellEditSchema = type({
+	old: type("string").describe("Exact text to replace; must occur exactly once."),
+	new: type("string").describe("Replacement text."),
+});
 
 function evalTimeoutSchema(maxTimeout?: number) {
 	const { min, max } = TOOL_TIMEOUTS.eval;
@@ -114,12 +121,100 @@ function evalTimeoutSchema(maxTimeout?: number) {
 	);
 }
 
-/** Static schema with the full language union; {@link EvalTool.parameters} narrows the wire copy per session. */
-const evalSchema = type({
-	language: type("'py' | 'js'").describe(describeLanguageField(EVAL_LANGUAGE_ORDER)),
-	...evalCellCommonFields,
-});
+interface EvalSchemaInput {
+	action?: EvalAction;
+	language: EvalLanguageToken;
+	code?: string;
+	cell?: number;
+	edits?: Array<{ old: string; new: string }>;
+	from?: number;
+	through?: number;
+}
+
+/** Whether `action` acts on stored Python cells rather than running a new cell. */
+function isStoredCellAction(action: EvalAction | undefined): action is Exclude<EvalAction, "execute"> {
+	return action !== undefined && action !== "execute";
+}
+
+/** 1-based stored-cell index; `0` and non-integers are strict-provider unset sentinels. */
+function storedCellIndex(value: number | undefined): number | undefined {
+	if (value === undefined || !Number.isInteger(value) || value < 1) return undefined;
+	return value;
+}
+
+/**
+ * Required fields per action. Unused sibling fields are ignored: strict provider
+ * wire schemas make models send every key.
+ */
+function evalInputConstraint(params: EvalSchemaInput): string | undefined {
+	const action = params.action ?? "execute";
+	if (action !== "execute" && params.language !== "py") return `action "${action}" requires language "py"`;
+	switch (action) {
+		case "execute":
+			return params.code === undefined ? '"code" is required for a new eval cell' : undefined;
+		case "run":
+			return storedCellIndex(params.cell) === undefined ? '"cell" is required for action "run"' : undefined;
+		case "drop":
+			return storedCellIndex(params.cell) === undefined ? '"cell" is required for action "drop"' : undefined;
+		case "edit":
+			return storedCellIndex(params.cell) === undefined || !params.edits?.length
+				? '"cell" and "edits" are required for action "edit"'
+				: undefined;
+		case "replay":
+		case "list":
+			return undefined;
+	}
+}
+
+const evalCellCommonFields = {
+	"title?": type("string"),
+	"reset?": type("boolean").describe("Wipe only this kernel."),
+};
+
+/**
+ * Per-call input: one new cell, or one action on stored Python cells. State
+ * persists within a language across calls, so each call is one logical step and
+ * later calls reuse what earlier ones defined. The schema is one object with
+ * cross-field narrowing because providers reject a root union.
+ */
+function buildCellSchema(langs: readonly EvalLanguageToken[], maxTimeout?: number) {
+	const schema = type({
+		"action?": type
+			.enumerated(...EVAL_ACTION_ORDER)
+			.describe("Run a new cell, or act on stored Python cells; omit for a new cell."),
+		language: type.enumerated(...langs).describe(describeLanguageField(langs)),
+		"code?": type("string").describe("New cell: code or standalone % command."),
+		"cell?": evalCellIndex,
+		"edits?": evalCellEditSchema.array().describe("Exact replacements, applied atomically in order."),
+		"from?": evalCellIndex.describe("First stored cell to replay or list; default 1."),
+		"through?": evalCellIndex.describe("Last stored cell to replay or list; default the newest."),
+		...evalCellCommonFields,
+		"timeout?": evalTimeoutSchema(maxTimeout),
+	});
+	return schema.narrow((params, ctx) => {
+		const constraint = evalInputConstraint(params);
+		return constraint === undefined || ctx.mustBe(constraint);
+	});
+}
+
+/** Full-union schema: the type-level source of truth and the dispatch validator. */
+const evalSchema = buildCellSchema(EVAL_LANGUAGE_ORDER);
 export type EvalToolParams = typeof evalSchema.infer;
+
+/** Without Python the wire schema has no stored actions and always requires code. */
+function buildWireSchema(langs: readonly EvalLanguageToken[], maxTimeout?: number): EvalWireSchema {
+	if (langs.includes("py")) return buildCellSchema(langs, maxTimeout);
+	return type({
+		language: type.enumerated(...langs).describe(describeLanguageField(langs)),
+		code: type("string").describe("Code or standalone % command."),
+		...evalCellCommonFields,
+		"timeout?": evalTimeoutSchema(maxTimeout),
+	});
+}
+
+type EvalWireSchema =
+	| typeof evalSchema
+	| Type<Pick<EvalToolParams, "language" | "title" | "reset" | "timeout"> & { code: string }>;
 
 type EvalProxyExecutor = (
 	params: EvalToolParams,
@@ -161,15 +256,22 @@ export function getEvalToolDescription(options: EvalToolDescriptionOptions = {})
 	return description.render();
 }
 
-/** The single cell an eval call runs, resolved against its backend. */
+/** One cell of a call, resolved against its backend. */
 interface ResolvedEvalCell extends PreparedEvalSource {
-	toolCallId: string;
 	title?: string;
 	displayCode: string;
+	stored?: PythonCellSnapshot;
 	/** The cell selects an environment (`%environment` etc.), committed only after success. */
 	environmentChange: boolean;
 	timeoutMs: number;
 	reset: boolean;
+}
+
+/** A replay shares one backend, stream, artifact and background job. */
+interface ResolvedEvalCall {
+	toolCallId: string;
+	cells: ResolvedEvalCell[];
+	store?: PythonCellStore;
 	backend: ExecutorBackend;
 	/** Timeout-clamp notice prefixed to every frame and the result. */
 	notice: string | undefined;
@@ -226,7 +328,86 @@ function resolveStatusEvent(event: EvalStatusEvent): EvalStatusEvent {
 	};
 }
 
-export class EvalTool implements AgentTool<typeof evalSchema> {
+/** A replay's cell range; unset bounds mean the first and the newest cell. */
+function formatReplayRange(from: unknown, through: unknown): string {
+	const first = typeof from === "number" ? storedCellIndex(from) : undefined;
+	const last = typeof through === "number" ? storedCellIndex(through) : undefined;
+	return `${first ?? 1}–${last ?? "latest"}`;
+}
+
+/** The stored cells a `run`, `edit`, or `replay` executes; `edit` applies its replacements first. */
+function selectStoredCells(store: PythonCellStore, params: EvalToolParams): PythonCellSnapshot[] {
+	const cellId = storedCellIndex(params.cell);
+	try {
+		switch (params.action) {
+			case "run":
+				if (cellId === undefined) throw new Error('"cell" is required for action "run"');
+				return [store.get(cellId)];
+			case "edit":
+				if (cellId === undefined || !params.edits?.length) {
+					throw new Error('"cell" and "edits" are required for action "edit"');
+				}
+				return [store.edit(cellId, params.edits)];
+			case "replay":
+				return store.range(storedCellIndex(params.from), storedCellIndex(params.through));
+			default:
+				throw new Error(`action "${params.action}" does not run stored Python cells`);
+		}
+	} catch (error) {
+		throw new ToolError(error instanceof Error ? error.message : String(error));
+	}
+}
+
+/**
+ * `list` output: each cell's exact source, last-run output, and provenance.
+ * `cell` lists one cell and `from`/`through` a range; a full list shows dropped
+ * cells by header only, a filtered one their source too.
+ */
+function formatStoredCells(store: PythonCellStore, params: EvalToolParams): string {
+	const cellId = storedCellIndex(params.cell);
+	const from = cellId ?? storedCellIndex(params.from);
+	const through = cellId ?? storedCellIndex(params.through);
+	const filtered = from !== undefined || through !== undefined;
+	let cells: PythonCellSnapshot[];
+	try {
+		cells = store.list(from, through);
+	} catch (error) {
+		throw new ToolError(error instanceof Error ? error.message : String(error));
+	}
+	if (cells.length === 0) return `No stored Python cells (kernel epoch ${store.epoch}).`;
+	const first = cells[0].id;
+	const last = cells[cells.length - 1].id;
+	const heading = !filtered
+		? `Python cells (kernel epoch ${store.epoch}; ${cells.length} stored):`
+		: `Python ${first === last ? `cell ${first}` : `cells ${first}–${last}`} of ${store.size} (kernel epoch ${store.epoch}):`;
+	return [
+		heading,
+		...cells.map(cell => {
+			const title = cell.title ? ` · ${cell.title}` : "";
+			const header = `\n--- cell ${cell.id} [${cell.state}; revision ${cell.revision}; runs ${cell.runCount}]${title} ---`;
+			if (cell.state === "dropped" && !filtered) return header;
+			const output = cell.output?.length
+				? cell.output
+				: cell.restored
+					? "(output not kept across a resume or branch switch)"
+					: "(no output)";
+			return `${header}\n${cell.code}\n--- output ---\n${output}`;
+		}),
+	].join("\n");
+}
+
+/** `drop` result: the cell keeps its id, and `replay` skips it from now on. */
+function dropStoredCell(store: PythonCellStore, cellId: number | undefined): string {
+	if (cellId === undefined) throw new ToolError('"cell" is required for action "drop"');
+	try {
+		store.drop(cellId);
+	} catch (error) {
+		throw new ToolError(error instanceof Error ? error.message : String(error));
+	}
+	return `Dropped Python cell ${cellId}; replay skips it, and run and edit refuse it.`;
+}
+
+export class EvalTool implements AgentTool<EvalWireSchema> {
 	readonly name = "eval";
 	readonly approval = "exec" as const;
 	readonly loadMode = "essential";
@@ -237,14 +418,53 @@ export class EvalTool implements AgentTool<typeof evalSchema> {
 		const params = isRecord(args) ? args : {};
 		const language =
 			typeof params.language === "string" ? formatEvalInputLanguage(params.language) : "javascript (default)";
-		const code = typeof params.code === "string" ? params.code : "";
-		return [`Language: ${language}`, `Code:\n${truncateForPrompt(code)}`];
+		const lines = [`Language: ${language}`];
+		const cell = typeof params.cell === "number" ? params.cell : "?";
+		switch (params.action) {
+			case "list":
+				lines.push("Action: list stored Python cells");
+				break;
+			case "drop":
+				lines.push(`Action: drop stored Python cell ${cell}`);
+				break;
+			case "run":
+				lines.push(`Action: rerun Python cell ${cell}`);
+				break;
+			case "edit":
+				lines.push(
+					`Action: edit and rerun Python cell ${cell}`,
+					`Edits:\n${truncateForPrompt(JSON.stringify(params.edits ?? [], null, 2))}`,
+				);
+				break;
+			case "replay":
+				lines.push(`Action: replay Python cells ${formatReplayRange(params.from, params.through)}`);
+				break;
+			default:
+				lines.push(`Code:\n${truncateForPrompt(typeof params.code === "string" ? params.code : "")}`);
+		}
+		return lines;
 	};
 
 	readonly intent = (args: Partial<typeof evalSchema.infer>): string | undefined => {
 		const title = typeof args.title === "string" ? args.title : undefined;
-		const language = typeof args.language === "string" ? formatEvalInputLanguage(args.language) : "javascript";
-		return title || `running ${language}`;
+		if (title) return title;
+		const cell = typeof args.cell === "number" ? args.cell : "?";
+		switch (args.action) {
+			case "list":
+				return "listing Python cells";
+			case "drop":
+				return `dropping Python cell ${cell}`;
+			case "run":
+				return `rerunning Python cell ${cell}`;
+			case "edit":
+				return `editing Python cell ${cell}`;
+			case "replay":
+				return `replaying Python cells ${formatReplayRange(args.from, args.through)}`;
+			default: {
+				const language = typeof args.language === "string" ? formatEvalInputLanguage(args.language) : "javascript";
+				return `running ${language}`;
+			}
+		}
 	};
 
 	/** One-line discovery summary listing the runtimes available this session. */
@@ -301,18 +521,41 @@ export class EvalTool implements AgentTool<typeof evalSchema> {
 		};
 	}
 
+	get examples(): readonly ToolExample<EvalToolParams>[] {
+		if (!this.#enabledLanguages().includes("py")) return [];
+		return [
+			{
+				caption: "Rerun stored Python cell 2 without resending its source",
+				call: { action: "run", language: "py", cell: 2 },
+			},
+			{
+				caption: "Edit stored Python cell 2, then run the revision",
+				call: {
+					action: "edit",
+					language: "py",
+					cell: 2,
+					edits: [{ old: "limit = 10", new: "limit = 50" }],
+				},
+			},
+			{
+				caption: "Reset the kernel, then replay stored Python cells 1-3 in order",
+				call: { action: "replay", language: "py", from: 1, through: 3, reset: true },
+			},
+			{
+				caption: "Drop stored Python cell 3 so replays skip it",
+				call: { action: "drop", language: "py", cell: 3 },
+			},
+		];
+	}
+
 	/** Session-scoped schema advertising only the enabled runtimes and the configured timeout ceiling. */
-	get parameters(): typeof evalSchema {
+	get parameters(): EvalWireSchema {
 		const langs = this.#enabledLanguages();
 		const maxTimeout = this.session ? cfgToolsMaxTimeout.get(this.session.settings) : undefined;
 		if (langs.length === EVAL_LANGUAGE_ORDER.length && !maxTimeout) return evalSchema;
 		const key = `${langs.join(",")}:${maxTimeout ?? 0}`;
 		if (this.#paramsKey !== key || !this.#cachedParams) {
-			this.#cachedParams = type({
-				language: type.enumerated(...langs).describe(describeLanguageField(langs)),
-				...evalCellCommonFields,
-				"timeout?": evalTimeoutSchema(maxTimeout),
-			});
+			this.#cachedParams = buildWireSchema(langs, maxTimeout);
 			this.#paramsKey = key;
 		}
 		return this.#cachedParams;
@@ -320,7 +563,7 @@ export class EvalTool implements AgentTool<typeof evalSchema> {
 
 	readonly #proxyExecutor?: EvalProxyExecutor;
 	#paramsKey?: string;
-	#cachedParams?: typeof evalSchema;
+	#cachedParams?: EvalWireSchema;
 	readonly #environmentModes: Partial<Record<EvalLanguage, "managed" | "project">> = {};
 
 	/**
@@ -354,15 +597,21 @@ export class EvalTool implements AgentTool<typeof evalSchema> {
 		if (earlier) await earlier;
 		const result = await this.#execute(toolCallId, params, signal, onUpdate, ctx);
 		// A program parses the result: Spotlight's markers and cut lines would corrupt it.
-		if (!this.session || ctx?.programmatic) return result;
+		// `list` must return exact cell source, so Spotlight never rewrites it.
+		if (!this.session || ctx?.programmatic || params.action === "list") return result;
+		// A stored-cell action ignores any `code` sent; its cells carry the stored source it ran.
+		const source = isStoredCellAction(params.action)
+			? result.details?.cells?.map(cell => cell.code).join("\n\n")
+			: params.code;
+		if (source === undefined) return result;
 		// Output shaped by the session's Spotlight experiment no longer matches the sink's line ranges.
 		return shapeToolResult(
 			this.session,
 			toolCallId,
 			{
 				tool: "eval",
-				command: params.code,
-				source: params.code,
+				command: source,
+				source,
 				exitCode: result.isError ? 1 : 0,
 				archive: readsArchive(result.details),
 			},
@@ -387,38 +636,69 @@ export class EvalTool implements AgentTool<typeof evalSchema> {
 		const session = this.session;
 		if (!session) throw new ToolError("Eval tool requires a session when not using proxy executor");
 
-		noteEvalPreludesNamed(params.code, params.language, session);
+		if (params.action === "list") {
+			return {
+				content: [{ type: "text", text: formatStoredCells(getPythonCellStore(session), params) }],
+				details: undefined,
+			};
+		}
+		if (params.action === "drop") {
+			return {
+				content: [
+					{ type: "text", text: dropStoredCell(getPythonCellStore(session), storedCellIndex(params.cell)) },
+				],
+				details: undefined,
+			};
+		}
+		const store = params.language === "py" ? getPythonCellStore(session) : undefined;
 		const excludeWebP = webpExclusionForModel(session.getActiveModel?.());
 		const language: EvalLanguage = params.language === "py" ? "python" : params.language;
 		// Bound backend discovery by the cell timeout too: a hung probe would otherwise wedge the turn (#9466).
 		// `timeout: 0` disables the deadline unless a positive `tools.maxTimeout` caps it (#21164).
 		const maxTimeout = cfgToolsMaxTimeout.get(session.settings);
-		const timeoutSec =
-			params.timeout === 0 && !(maxTimeout > 0)
-				? 0
-				: clampTimeout("eval", params.timeout === 0 ? maxTimeout : params.timeout, maxTimeout);
-		const notice =
-			params.timeout !== undefined && params.timeout !== timeoutSec
-				? formatTimeoutClampNotice(params.timeout, timeoutSec)
-				: undefined;
-		if (notice) {
+		const toTimeoutSec = (value: number | undefined): number =>
+			value === 0 && !(maxTimeout > 0) ? 0 : clampTimeout("eval", value === 0 ? maxTimeout : value, maxTimeout);
+		const timeoutSec = toTimeoutSec(params.timeout);
+		const notices = new Set<string>();
+		if (params.timeout !== undefined && params.timeout !== timeoutSec) {
+			const notice = formatTimeoutClampNotice(params.timeout, timeoutSec);
+			notices.add(notice);
 			onUpdate?.({
 				content: [{ type: "text", text: notice }],
 				details: { language, languages: [language], notice },
 			});
 		}
 		const backend = await resolveBackend(session, language, { signal, timeoutMs: timeoutSec * 1000 });
-		const source = await prepareEvalSource(params, session, signal);
+		const selected = store && isStoredCellAction(params.action) ? selectStoredCells(store, params) : undefined;
+		const cells: ResolvedEvalCell[] = [];
+		for (const stored of selected ?? [undefined]) {
+			const code = stored?.code ?? params.code;
+			if (code === undefined) throw new ToolError('"code" is required for a new eval cell');
+			noteEvalPreludesNamed(code, params.language, session);
+			// Store the submitted text, not expanded source: `%load` reads the current file on every run.
+			const source = await prepareEvalSource({ code, language: params.language }, session, signal);
+			const timeout = params.timeout ?? stored?.timeout;
+			const effective = toTimeoutSec(timeout);
+			if (timeout !== undefined && timeout !== effective && params.timeout === undefined) {
+				notices.add(formatTimeoutClampNotice(timeout, effective));
+			}
+			cells.push({
+				...source,
+				stored: stored ?? store?.append(code, { title: params.title, timeout: params.timeout }),
+				title: params.action === "replay" ? stored?.title : (params.title ?? stored?.title),
+				displayCode: code,
+				environmentChange: source.environment !== undefined,
+				environment: source.environment ?? (this.#environmentModes[language] === "project" ? "project" : undefined),
+				timeoutMs: effective * 1000,
+				reset: cells.length === 0 && (params.reset ?? false),
+			});
+		}
+		const notice = notices.size ? [...notices].join(" ") : undefined;
 		const sessionAbortController = new AbortController();
-		const cell: ResolvedEvalCell = {
+		const call: ResolvedEvalCall = {
 			toolCallId,
-			title: params.title,
-			...source,
-			displayCode: params.code,
-			environmentChange: source.environment !== undefined,
-			environment: source.environment ?? (this.#environmentModes[language] === "project" ? "project" : undefined),
-			timeoutMs: timeoutSec * 1000,
-			reset: params.reset ?? false,
+			cells,
+			store,
 			backend,
 			notice,
 			excludeWebP,
@@ -432,7 +712,7 @@ export class EvalTool implements AgentTool<typeof evalSchema> {
 			emitUpdate: EmitUpdate | undefined,
 			journal?: LineJournal,
 		): Promise<AgentToolResult<EvalToolDetails | undefined>> => {
-			const execution = this.#runCell(session, cell, runSignal, emitUpdate, journal);
+			const execution = this.#runCells(session, call, runSignal, emitUpdate, journal);
 			return session.trackEvalExecution?.(execution, sessionAbortController) ?? execution;
 		};
 
@@ -443,13 +723,16 @@ export class EvalTool implements AgentTool<typeof evalSchema> {
 		}
 
 		// The cell budget pauses across bridge calls, so a cell may outlive it in wall time.
-		const deadlineSec = timeoutSec === 0 ? undefined : timeoutSec;
+		const deadlineSec = cells[0].timeoutMs === 0 ? undefined : cells[0].timeoutMs / 1000;
 		const foregroundWaitMs =
 			session.timedPromotion !== false
 				? resolveAutoBackgroundWaitMs(deadlineSec === undefined ? undefined : deadlineSec * 1000)
 				: undefined;
 
-		const rawLabel = params.title?.trim() || params.code.trim().split("\n", 1)[0] || "eval cell";
+		const rawLabel =
+			(cells.length === 1
+				? cells[0].title?.trim() || cells[0].displayCode.trim().split("\n", 1)[0]
+				: params.title?.trim() || `replay ${cells.length} cells`) || "eval cell";
 		const label = rawLabel.length > 120 ? `${rawLabel.slice(0, 117)}...` : rawLabel;
 
 		let latestText = notice ?? "";
@@ -527,7 +810,7 @@ export class EvalTool implements AgentTool<typeof evalSchema> {
 		);
 
 		const backgroundStartResult = (reason?: string) =>
-			buildBackgroundStartResult(jobId, cell, latestText, latestDetails, deadlineSec, reason);
+			buildBackgroundStartResult(jobId, call, latestText, latestDetails, deadlineSec, reason);
 		// Foreground-backed jobs stay hidden and undelivered until backgroundJob() promotes them.
 		const waitResult = await raceJobSettlement(
 			completion.promise,
@@ -560,18 +843,18 @@ export class EvalTool implements AgentTool<typeof evalSchema> {
 	}
 
 	/**
-	 * Execute the resolved cell against its backend, streaming tail/detail updates through
+	 * Execute the resolved cells against their backend, streaming tail/detail updates through
 	 * `emitUpdate`. Runs identically in the foreground path and inside a managed background job
 	 * (which passes the job's own signal).
 	 */
-	async #runCell(
+	async #runCells(
 		session: ToolSession,
-		cell: ResolvedEvalCell,
+		call: ResolvedEvalCall,
 		signal: AbortSignal | undefined,
 		emitUpdate: EmitUpdate | undefined,
 		journal?: LineJournal,
 	): Promise<AgentToolResult<EvalToolDetails | undefined>> {
-		const { backend, notice, excludeWebP } = cell;
+		const { cells, store, backend, notice, excludeWebP } = call;
 		if (signal?.aborted) throw new ToolAbortError();
 		session.assertEvalExecutionAllowed?.();
 
@@ -581,14 +864,8 @@ export class EvalTool implements AgentTool<typeof evalSchema> {
 		let backgroundJobIds: Set<string> | undefined;
 		let mediaPaths: Set<string> | undefined;
 		const images: ImageContent[] = [];
-		const cellResult: EvalCellResult = {
-			index: 0,
-			title: cell.title,
-			code: cell.displayCode,
-			language: backend.id,
-			output: "",
-			status: "running",
-		};
+		const cellResults = pendingResults(call);
+		let cellResult = cellResults[0];
 		// Live output of the running cell: the last `liveChars` UTF-16 units of `tailBuffer`, sliced on emit.
 		let liveChars: number | undefined = 0;
 		let updateTimer: NodeJS.Timeout | undefined;
@@ -599,11 +876,9 @@ export class EvalTool implements AgentTool<typeof evalSchema> {
 			const details: EvalToolDetails = {
 				language: backend.id,
 				languages,
-				cells: [
-					live
-						? { ...cellResult, statusEvents: cellResult.statusEvents && [...cellResult.statusEvents] }
-						: cellResult,
-				],
+				cells: live
+					? cellResults.map(result => ({ ...result, statusEvents: result.statusEvents?.slice() }))
+					: cellResults,
 			};
 			if (backgroundJobIds) {
 				let backgroundJobs: { id: string; label: string }[] | undefined;
@@ -615,7 +890,7 @@ export class EvalTool implements AgentTool<typeof evalSchema> {
 				}
 				if (backgroundJobs) details.backgroundJobs = backgroundJobs;
 			}
-			if (live && images.length > 0) details.images = images;
+			if (live && images.length > 0) details.images = images.slice();
 			if (mediaPaths) details.mediaPaths = [...mediaPaths];
 			if (notice) details.notice = notice;
 			return details;
@@ -653,147 +928,173 @@ export class EvalTool implements AgentTool<typeof evalSchema> {
 		const finalizeOutput = () => (dumped ??= outputSink.dump());
 
 		try {
-			// The timeout budgets the runtime's own work; bridge waits pause it (EVAL_TIMEOUT_PAUSE_OP/RESUME_OP), and
-			// no wall-clock deadline goes downstream so backends never arm a competing timer.
-			const idleTimeoutMs = cell.timeoutMs === 0 ? undefined : cell.timeoutMs;
-			const idle = idleTimeoutMs === undefined ? undefined : new IdleTimeout(idleTimeoutMs);
-			const signals = [signal, idle?.signal, cell.sessionAbort.signal].filter(s => s !== undefined);
-			pushUpdate();
+			const outputs: string[] = [];
+			let failed = false;
+			for (const [index, cell] of cells.entries()) {
+				throwIfAborted(signal);
+				throwIfAborted(call.sessionAbort.signal);
+				cellResult = cellResults[index];
+				cellResult.status = "running";
+				liveChars = 0;
+				if (cell.reset) store?.beginKernelEpoch();
+				const run = cell.stored ? store?.startRun(cell.stored.id, cell.stored.revision) : undefined;
+				// The timeout budgets the runtime's own work; bridge waits pause it (EVAL_TIMEOUT_PAUSE_OP/RESUME_OP), and
+				// no wall-clock deadline goes downstream so backends never arm a competing timer.
+				const idleTimeoutMs = cell.timeoutMs === 0 ? undefined : cell.timeoutMs;
+				const idle = idleTimeoutMs === undefined ? undefined : new IdleTimeout(idleTimeoutMs);
+				const signals = [signal, idle?.signal, call.sessionAbort.signal].filter(s => s !== undefined);
+				const combined = AbortSignal.any(signals);
+				pushUpdate();
 
-			const startTime = Date.now();
-			let result: ExecutorBackendResult;
-			try {
-				result = await backend.execute(cell.code, {
-					cwd: session.cwd,
-					sessionId: session.getEvalSessionId?.() ?? defaultEvalSessionId(session),
-					parentToolCallId: cell.toolCallId,
-					sessionFile: session.getSessionFile?.() ?? undefined,
-					kernelOwnerId: session.getEvalKernelOwnerId?.() ?? undefined,
-					signal: AbortSignal.any(signals),
-					session,
-					idleTimeoutMs,
-					reset: cell.reset,
-					filename: cell.filename,
-					packages: cell.packages,
-					environment: cell.environment,
-					onChunk: chunk => outputSink.push(chunk),
-					onFileChange: change => changes.add(change),
-					onMedia: path => {
-						(mediaPaths ??= new Set()).add(path);
-						pushUpdate();
-					},
-					onStatus: event => {
-						if (event.op === EVAL_TIMEOUT_PAUSE_OP) return idle?.pause();
-						if (event.op === EVAL_TIMEOUT_RESUME_OP) return idle?.resume();
-						if (event.op === "run") {
-							if (typeof event.shellJobNotice === "string") shellNotices.push(event.shellJobNotice);
-							// Display events are bounded; recovery must keep handles from earlier bridge calls too.
-							if (Array.isArray(event.backgroundJobIds)) {
-								for (const id of event.backgroundJobIds) {
-									if (typeof id === "string") (backgroundJobIds ??= new Set()).add(id);
+				let streamed = false;
+				const startTime = Date.now();
+				let result: ExecutorBackendResult;
+				try {
+					result = await backend.execute(cell.code, {
+						cwd: session.cwd,
+						sessionId: session.getEvalSessionId?.() ?? defaultEvalSessionId(session),
+						parentToolCallId: call.toolCallId,
+						sessionFile: session.getSessionFile?.() ?? undefined,
+						kernelOwnerId: session.getEvalKernelOwnerId?.() ?? undefined,
+						signal: combined,
+						session,
+						idleTimeoutMs,
+						reset: cell.reset,
+						filename: cell.filename,
+						packages: cell.packages,
+						environment: cell.environment,
+						onChunk: chunk => {
+							streamed = true;
+							outputSink.push(chunk);
+						},
+						onFileChange: change => changes.add(change),
+						onMedia: path => {
+							(mediaPaths ??= new Set()).add(path);
+							pushUpdate();
+						},
+						onStatus: event => {
+							if (event.op === EVAL_TIMEOUT_PAUSE_OP) return idle?.pause();
+							if (event.op === EVAL_TIMEOUT_RESUME_OP) return idle?.resume();
+							if (event.op === "run") {
+								if (typeof event.shellJobNotice === "string") shellNotices.push(event.shellJobNotice);
+								// Display events are bounded; recovery must keep handles from earlier bridge calls too.
+								if (Array.isArray(event.backgroundJobIds)) {
+									for (const id of event.backgroundJobIds) {
+										if (typeof id === "string") (backgroundJobIds ??= new Set()).add(id);
+									}
 								}
 							}
-						}
-						if (event.op === "log" && journal) journal.push(`${String(event.message ?? "")}\n`);
-						recordStatusEvent(cellResult, resolveStatusEvent(event));
-						pushUpdate();
-					},
-				});
-			} finally {
-				idle?.dispose();
-				// Publish the cell's last live state before its final output replaces it.
-				flushUpdate();
-				liveChars = undefined;
-			}
-			const durationMs = Date.now() - startTime;
-
-			const cellStatus: StatusEventLog = {};
-			const cellViews = keptViews(result.displayOutputs);
-			const imageNotes: string[] = [];
-			let loggedLines = 0;
-			for (const output of result.displayOutputs) {
-				if (output.type === "image") {
-					// Computer frames keep their native input coordinate space: no display resizing.
-					if (output.detail === "original") {
-						images.push(output);
-						continue;
-					}
-					const resized = await resizeImage(output, { excludeWebP });
-					images.push({
-						type: "image",
-						data: resized.data,
-						mimeType: resized.mimeType,
-						...(output.detail === undefined ? {} : { detail: output.detail }),
-						// Remote references are valid only while the bytes remain unchanged.
-						...(resized.data === output.data && resized.mimeType === output.mimeType
-							? { url: output.url, providerFile: output.providerFile }
-							: {}),
+							if (event.op === "log" && journal) journal.push(`${String(event.message ?? "")}\n`);
+							recordStatusEvent(cellResult, resolveStatusEvent(event));
+							pushUpdate();
+						},
 					});
-					const dimensionNote = formatDimensionNote(resized);
-					if (dimensionNote) imageNotes.push(`image ${imageNotes.length + 1}: ${dimensionNote}`);
-				} else if (output.type === "status") {
-					if (output.event.op === "log") loggedLines++;
-					// Kept on the cell only: a call-level copy doubled every persisted event.
-					recordStatusEvent(cellStatus, resolveStatusEvent(output.event));
+				} catch (error) {
+					if (run) store?.finishRun(run, combined.aborted ? "cancelled" : "error", cellResult.output);
+					throw error;
+				} finally {
+					idle?.dispose();
+					// Publish the cell's last live state before its final output replaces it.
+					flushUpdate();
+					liveChars = undefined;
 				}
-			}
+				const durationMs = Date.now() - startTime;
 
-			const runtimeOutput = result.output.trim();
-			const stdoutTrimmed =
-				cell.environmentChange && result.exitCode === 0
-					? `${runtimeOutput ? `${runtimeOutput}\n` : ""}Eval environment: ${cell.environment}.`
-					: runtimeOutput;
-			const cellOutput = [stdoutTrimmed, imageNotes.join("\n")].filter(Boolean).join("\n\n");
-			Object.assign(cellResult, {
-				output: cellOutput,
-				views: cellViews.length > 0 ? placeViews(cellOutput, cellViews) : undefined,
-				exitCode: result.exitCode,
-				durationMs,
-				statusEvents: cellStatus.statusEvents,
-				statusEventsElided: cellStatus.statusEventsElided,
-			});
-			if (cellOutput) tailBuffer.append(cellOutput);
+				const cellStatus: StatusEventLog = {};
+				const cellViews = keptViews(result.displayOutputs);
+				const imageNotes: string[] = [];
+				const imageStart = images.length;
+				let loggedLines = 0;
+				for (const output of result.displayOutputs) {
+					if (output.type === "image") {
+						// Computer frames keep their native input coordinate space: no display resizing.
+						if (output.detail === "original") {
+							images.push(output);
+							continue;
+						}
+						const resized = await resizeImage(output, { excludeWebP });
+						images.push({
+							type: "image",
+							data: resized.data,
+							mimeType: resized.mimeType,
+							...(output.detail === undefined ? {} : { detail: output.detail }),
+							// Remote references are valid only while the bytes remain unchanged.
+							...(resized.data === output.data && resized.mimeType === output.mimeType
+								? { url: output.url, providerFile: output.providerFile }
+								: {}),
+						});
+						const dimensionNote = formatDimensionNote(resized);
+						if (dimensionNote) imageNotes.push(`image ${imageNotes.length + 1}: ${dimensionNote}`);
+					} else if (output.type === "status") {
+						if (output.event.op === "log") loggedLines++;
+						// Kept on the cell only: a call-level copy doubled every persisted event.
+						recordStatusEvent(cellStatus, resolveStatusEvent(output.event));
+					}
+				}
 
-			const { exitCode } = result;
-			const failed = result.cancelled || (exitCode !== 0 && exitCode !== undefined);
-			const aborted = failed && (result.cancelled || exitCode === undefined);
-			// The text around the log block: the timeout clamp notice and a cancelled cell's raw output (or "[aborted]")
-			// open the result, a nonzero exit's notice closes it.
-			const leading = aborted ? cellOutput || result.output || "[aborted]" : cellOutput;
-			const trailing = failed && !aborted && exitCode !== undefined ? formatExitCodeNotice(exitCode) : "";
-			// The log block gets what that text, and the blank line joining it to each side, leaves of the inline budget.
-			const logText =
-				loggedLines > 0
-					? formatLogLines(
-							cellStatus.statusEvents ?? [],
-							loggedLines,
-							resolveArtifactSpillThreshold(session.settings) -
-								(notice ? Buffer.byteLength(notice, "utf-8") + 2 : 0) -
-								(leading ? Buffer.byteLength(leading, "utf-8") + 2 : 0) -
-								(trailing ? Buffer.byteLength(trailing, "utf-8") + 2 : 0),
-						)
-					: "";
-			let outputText: string;
-			if (failed) {
-				cellResult.status = "error";
-				outputText = [leading, logText, trailing].filter(Boolean).join("\n\n");
-			} else {
-				if (cell.environmentChange && cell.environment) this.#environmentModes[backend.id] = cell.environment;
-				cellResult.status = "complete";
-				outputText =
-					[cellOutput, logText].filter(Boolean).join("\n\n") ||
-					(images.length > 0
-						? `(${images.length} image${images.length === 1 ? "" : "s"}; no text output)`
-						: "(no output)");
+				const runtimeOutput = result.output.trim();
+				const stdoutTrimmed =
+					cell.environmentChange && result.exitCode === 0
+						? `${runtimeOutput ? `${runtimeOutput}\n` : ""}Eval environment: ${cell.environment}.`
+						: runtimeOutput;
+				const cellOutput = [stdoutTrimmed, imageNotes.join("\n")].filter(Boolean).join("\n\n");
+				Object.assign(cellResult, {
+					output: cellOutput,
+					views: cellViews.length > 0 ? placeViews(cellOutput, cellViews) : undefined,
+					exitCode: result.exitCode,
+					durationMs,
+					statusEvents: cellStatus.statusEvents,
+					statusEventsElided: cellStatus.statusEventsElided,
+				});
+				if (cellOutput && !streamed) tailBuffer.append(cellOutput);
+
+				const { exitCode } = result;
+				failed = result.cancelled || (exitCode !== 0 && exitCode !== undefined);
+				if (run) store?.finishRun(run, result.cancelled ? "cancelled" : failed ? "error" : "complete", cellOutput);
+				const imageCount = images.length - imageStart;
+				const aborted = result.cancelled;
+				// The text around the log block: the timeout clamp notice and a cancelled cell's raw output (or "[aborted]")
+				// open the result, a nonzero exit's notice closes it.
+				const leading = aborted ? cellOutput || result.output || "[aborted]" : cellOutput;
+				const trailing = failed && !aborted && exitCode !== undefined ? formatExitCodeNotice(exitCode) : "";
+				// The log block gets what that text, and the blank line joining it to each side, leaves of the inline budget.
+				const logText =
+					loggedLines > 0
+						? formatLogLines(
+								cellStatus.statusEvents ?? [],
+								loggedLines,
+								resolveArtifactSpillThreshold(session.settings) -
+									(notice ? Buffer.byteLength(notice, "utf-8") + 2 : 0) -
+									(leading ? Buffer.byteLength(leading, "utf-8") + 2 : 0) -
+									(trailing ? Buffer.byteLength(trailing, "utf-8") + 2 : 0),
+							)
+						: "";
+				let cellText: string;
+				if (failed) {
+					cellResult.status = "error";
+					cellText = [leading, logText, trailing].filter(Boolean).join("\n\n");
+				} else {
+					if (cell.environmentChange && cell.environment) this.#environmentModes[backend.id] = cell.environment;
+					cellResult.status = "complete";
+					cellText =
+						[cellOutput, logText].filter(Boolean).join("\n\n") ||
+						(imageCount > 0
+							? `(${imageCount} image${imageCount === 1 ? "" : "s"}; no text output)`
+							: "(no output)");
+				}
+				pushUpdate();
+				outputs.push(cells.length > 1 ? `Cell ${cell.stored?.id}:\n${cellText}` : cellText);
+				if (failed) break;
 			}
-			pushUpdate();
+			let outputText = outputs.join("\n\n");
 
 			// A cell need not print sh()'s return value. Its new jobs must still be addressable
 			// from the cell result, without repeating a notice the caller did print.
 			for (const promoted of shellNotices) {
 				if (!outputText.includes(promoted)) outputText += `\n\n${promoted}`;
 			}
-			const summary = summarizeFinal(cellOutput, await finalizeOutput());
+			const combinedOutput = cellResults.map(result => result.output).filter(Boolean).join("\n\n");
+			const summary = summarizeFinal(combinedOutput, await finalizeOutput());
 			const details = buildDetails(false);
 			// Transcripts draw changed files only after the settled cell.
 			Object.assign(details, await changes.details());
@@ -810,25 +1111,35 @@ export class EvalTool implements AgentTool<typeof evalSchema> {
 	}
 }
 
+/** Transcript indexes are positions within the call, not the stable journal numbers. */
+function pendingResults(call: ResolvedEvalCall): EvalCellResult[] {
+	return call.cells.map((cell, index) => ({
+		index,
+		title: cell.title,
+		code: cell.displayCode,
+		language: call.backend.id,
+		output: "",
+		status: "pending",
+	}));
+}
+
 /** Result when the cell converts into a background job: the live tail plus the background notice. */
 function buildBackgroundStartResult(
 	jobId: string,
-	cell: ResolvedEvalCell,
+	call: ResolvedEvalCall,
 	previewText: string,
 	latestDetails: EvalToolDetails | undefined,
 	timeoutSec: number | undefined,
 	reason?: string,
 ): AgentToolResult<EvalToolDetails> {
 	// latestDetails is a per-update copy, so tagging the async marker cannot leak into later progress.
-	const { notice, backend } = cell;
+	const { notice, backend } = call;
 	const language = backend.id;
-	const details: EvalToolDetails = latestDetails ?? {
-		language,
-		languages: [language],
-		cells: [
-			{ index: 0, title: cell.title, code: cell.displayCode, language, output: previewText, status: "running" },
-		],
-	};
+	const details: EvalToolDetails = latestDetails ?? { language, languages: [language], cells: pendingResults(call) };
+	if (!latestDetails && details.cells) {
+		details.cells[0].status = "running";
+		details.cells[0].output = previewText;
+	}
 	if (notice) details.notice ??= notice;
 	details.async = { state: "running", jobId, type: "eval" };
 	const lines: string[] = [];

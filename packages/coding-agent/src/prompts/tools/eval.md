@@ -17,6 +17,15 @@ Top-level `await` works; so does `asyncio.run(…)`, but its coroutine runs on a
 On error, retry only the failed step; earlier steps may have taken effect.
 Printing an image{% if py %} or figure{% endif %} attaches it.
 `tool.<name>()` images attach on return, unprinted; the result's `images` is a placeholder.
+{% if py %}
+Python cells: each new Python cell stores a stable 1-based `cell` whose source survives kernel reset and loss, compaction, and session resume. Act on stored cells with `action` instead of resending source:
+- `run`: rerun `cell`.
+- `edit`: apply exact `edits` (each `old` matches once) atomically, then run the revision.
+- `replay`: run `from`–`through` in order, skipping dropped cells and stopping on failure; `reset: true` resets once, before the first. Use it to restore setup after kernel loss.
+- `drop`: retire `cell` (a dead end or superseded step) so `replay` skips it; its number stays taken.
+- `list`: each cell's exact source, last output, revision, run count, and kernel provenance; `cell` or `from`–`through` narrows it. `output()` reads task/agent artifacts, not cells.
+To change a stored cell, `edit` it; NEVER resend a whole cell unless exact matching cannot express the change.
+{% endif %}
 
 <prelude>
 {% if py and js %}

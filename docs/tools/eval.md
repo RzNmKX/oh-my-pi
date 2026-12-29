@@ -1,6 +1,6 @@
 # eval
 
-> Execute one Python or JavaScript cell in a persistent language runtime. One tool call is one cell; state survives later calls.
+> Run Python or JavaScript in persistent language runtimes. Each call submits one new cell or acts on stored Python cells.
 
 > **Notice:** Do not shell out to `python -c`, `bun -e`, or `node -e` through `bash` for ad-hoc code. `eval` provides retained state, rich `print` rendering, tool/subagent bridges, streaming, cancellation, and artifact-backed truncation.
 
@@ -19,12 +19,12 @@
 
 ## Inputs
 
-The params object is one cell. There is no `cells` array, header parser, language sniffing, or implicit fallback. Run incremental steps as separate tool calls; each language keeps its own state.
+Each call takes one object. There is no `cells` array, header parser, language sniffing, or implicit fallback. Each language keeps its own state.
 
 | Field      | Type           | Required | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | ---------- | -------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `language` | `"py" \| "js"` | Yes      | Explicit backend token. Normally the live schema includes only enabled runtimes.                                                                                                                                                                                                                                                                                                                                                                                      |
-| `code`     | `string`       | Yes      | Inline code, or one standalone `%load` / `%pip install` (py) / `%bun add` / `%environment` (js) command.                                                                                                                                                                                                                                                                                                                                                              |
+| `code`     | `string`       | New cell | Inline code, or one standalone `%load` / `%pip install` (py) / `%bun add` / `%environment` (js) command.                                                                                                                                                                                                                                                                                                                                                              |
 | `title`    | `string`       | No       | Short transcript label.                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `timeout`  | `number`       | No       | Active-runtime timeout window in seconds. Default 30; `0` disables it unless a positive `tools.maxTimeout` caps it. Nonzero values are clamped by the tool timeout policy (`TOOL_TIMEOUTS.eval`: 1–3600 s) and `tools.maxTimeout`. A supplied value that changes is disclosed as requested → effective at admission, in progress, and in the final result and `details.notice`. The `timeout` field schema includes the configured ceiling. Paused host waits resume with a fresh window, not the unused remainder. |
 | `reset`    | `boolean`      | No       | Recreate this language's retained runtime before execution. Other language runtimes are untouched. Default `false`.                                                                                                                                                                                                                                                                                                                                                   |
@@ -42,6 +42,18 @@ Example across three calls:
 ```json
 { "language": "py", "title": "reuse state", "code": "print(sorted(data['dependencies']))" }
 ```
+
+## Stored Python cells
+
+With `language: "py"`, omitting `action` or sending `"execute"` stores a new cell under a stable 1-based number. Subsequent actions use stored source, not `code`:
+
+- `{"language":"py","action":"list"}` shows source, last output, revision, run count, and kernel state. Pass `cell` or an inclusive `from`/`through` range to narrow the list. An unfiltered list shows only the header of a dropped cell.
+- `{"language":"py","action":"run","cell":2}` executes the same cell again. A stored `%load` reads the current file.
+- `{"language":"py","action":"edit","cell":2,"edits":[{"old":"limit = 10","new":"limit = 50"}]}` applies replacements in order, then runs the revision. Each `old` must match exactly once; a failed match leaves the source unchanged. A runtime error does not undo a successful edit.
+- `{"language":"py","action":"replay","from":1,"through":3,"reset":true}` resets once, then runs the selected cells in order until failure or cancellation. The default range is the first through the newest cell. Replay skips dropped cells. An explicit timeout overrides each stored timeout.
+- `{"language":"py","action":"drop","cell":2}` retires that number without undoing kernel effects. Run and edit refuse dropped cells.
+
+The session branch journals source and run status, not Python objects or output. After a kernel reset, crash, resume or branch switch, `previous-kernel` means the old run cannot establish live state. `stale` means the source changed or an earlier cell ran later. Replay only the steps needed to restore state: side effects run again.
 
 ## Scripts and dependencies
 
@@ -89,7 +101,7 @@ A requested unavailable runtime raises `ToolError` with the bounded, sanitized p
 
 `EvalToolDetails`:
 
-- `cells`: a one-element `EvalCellResult[]` with `index`, `title?`, `code`, backend `language`, `output`, `status`, `durationMs?`, `exitCode?`, `statusEvents?`, and `views?`. File-backed cells retain the original `%load` command for display rather than duplicating the script source.
+- `cells`: an `EvalCellResult[]` (one per selected cell, including pending cells after a replay failure) with `index`, `title?`, `code`, backend `language`, `output`, `status`, `durationMs?`, `exitCode?`, `statusEvents?`, and `views?`. File-backed cells retain the original `%load` command for display rather than duplicating the script source.
 - `language`: the backend used; `languages`: the distinct backend list. These retain the historical multi-cell-compatible shape, but a current call has one backend.
 - `cells[].views`: pretty views of printed values, in print order, as `{ text, view }` where `text` is the exact span of `output` the value printed and `view` is a `table` (data frames, `console.table`), `json` (dicts/lists/plain objects printing longer than 80 chars or multiple lines), or `markdown` (Python objects with `_repr_markdown_`). Renderers show the view in place of the matching text; the model only sees the text. At most 16 views per cell are kept, and a view whose JSON exceeds 32 KiB is dropped; dropped views show as their text.
 - `images`: present on live updates when images have arrived; final images are content blocks.
@@ -290,7 +302,7 @@ With `eval.tools.enabled` on (default off), a cell can turn a function into a to
 
 ## Notes
 
-- One call is one cell. Use separate calls to exploit persistence and rerun only the failed step.
+- Submit new cells one at a time. Use `run` or `edit` for a single stored Python step and `replay` for a range.
 - State is isolated by language; resetting Python does not reset JS.
 - Current schema tokens are only `py` and `js`; long language names are renderer/approval formatting aliases, not wire values.
 - The former multi-cell `cells` payload, `*** Cell` parser, sniffing fallback, and constrained `eval.lark` grammar are removed.

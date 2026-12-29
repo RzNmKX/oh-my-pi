@@ -5,7 +5,7 @@
  * tree, Markdown rendered), a `Status` tree of helper events, and `agent()`
  * progress as a tree under the cell. Call-level notes (timeout, notice,
  * background job, truncation) follow the cells. A pending call shows its
- * cells spinning; without cells, `>>> …`.
+ * cells spinning; without cells, the stored action or `>>> …`.
  *
  * Reads {@link EvalTerm}.
  */
@@ -295,7 +295,10 @@ function paintEval(node: UiNode, cx: PaintContext): Block {
 	if (term.phase === "call") {
 		if (cells.length === 0)
 			return {
-				rows: wrap(theme.fg("toolTitle", `\x1b[1m${theme.fg("accent", ">>>")} …\x1b[22m`), width),
+				rows: wrap(
+					theme.fg("toolTitle", `\x1b[1m${theme.fg("accent", ">>>")} ${term.actionLabel ?? "…"}\x1b[22m`),
+					width,
+				),
 			};
 		const rows: string[] = [];
 		cells.forEach((cell, i) => {
