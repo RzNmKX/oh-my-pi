@@ -1057,6 +1057,7 @@ function resolveGooglePolicy(
 		maxImagePayloadBytes: undefined,
 		// Unset keeps the bundled catalog rows byte-identical; the key must exist for `compat` overrides to apply.
 		base64SkipThoughtSignature: undefined,
+		streamIdleTimeoutMs: undefined,
 		streamFunctionCallArguments: undefined,
 		supportsSamplingParams: undefined,
 		samplingParameters: undefined,

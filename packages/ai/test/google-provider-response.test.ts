@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { streamGoogle } from "@oh-my-pi/pi-ai/providers/google";
 import { streamGoogleVertex } from "@oh-my-pi/pi-ai/providers/google-vertex";
+import { streamGoogle as streamWatchedGoogle } from "@oh-my-pi/pi-ai/providers/register-builtins";
 import type {
 	AssistantMessage,
 	Context,
@@ -118,6 +119,24 @@ async function holdFirstNotification(
 		await resultPromise.catch(() => undefined);
 	}
 }
+
+it("uses a Google model's own idle deadline after its thinking summary", async () => {
+	const model = geminiModel("google-generative-ai", { compat: { streamIdleTimeoutMs: 20 } });
+	const body = new ReadableStream<Uint8Array>({
+		start(controller) {
+			const frame = { candidates: [{ content: { parts: [{ thought: true, text: "Planning" }] } }] };
+			controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(frame)}\n\n`));
+			// Leave the connection open: no function-call arguments or finish event arrive.
+		},
+	});
+	const result = await streamWatchedGoogle(model, context, {
+		apiKey: "k",
+		fetch: queue([new Response(body, { headers: { "content-type": "text/event-stream" } })]),
+		signal: AbortSignal.timeout(2000), // Without the compat override, the caller aborts first.
+	}).result();
+	expect(result.stopReason).toBe("error");
+	expect(result.errorMessage).toContain("stalled while waiting for the next event");
+});
 
 describe("direct Google response observers", () => {
 	it("tells the Gemini observer about headers before the answer is read, and waits for that observer", async () => {
